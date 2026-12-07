@@ -1,0 +1,584 @@
+"""FastAPI supervisor: OpenAI-compatible proxy + admin endpoints (with audit gate)."""
+from __future__ import annotations
+
+import atexit
+import os
+import secrets
+import asyncio
+import logging
+from pathlib import Path
+from typing import Optional
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, BackgroundTasks
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from .auditor import GGUFStaticAuditor
+from .audit_store import AuditStore
+from .manager import AuditRefused, ModelManager
+from .containment import ContainmentStatus, WindowsFirewallContainment
+from .job_object import JobObjectError
+from .downloader import DownloadManager
+from fastapi.middleware.cors import CORSMiddleware
+
+# Windows asyncio emits spurious ConnectionResetError tracebacks when a client
+# closes a stream abruptly (WinError 10054). These are cosmetic — silence them.
+class _ConnectionResetFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info and record.exc_info[0] is ConnectionResetError:
+            return False
+        return True
+
+logging.getLogger("asyncio").addFilter(_ConnectionResetFilter())
+
+# ---------- Config ----------
+
+def get_base_dir() -> Path:
+    env = os.environ.get("PRIVLLM_HOME")
+    if env:
+        return Path(env).resolve()
+    return Path(r"C:\Dev\privllm").resolve()
+
+BASE = get_base_dir()
+LLAMA_SERVER = BASE / "bin" / "llama-server.exe"
+MODELS_DIR = BASE / "models"
+LOGS_DIR = BASE / "logs"
+AUDIT_STORE_PATH = BASE / "audit" / "audits.json"
+
+KEY_FILE = BASE / ".supervisor_key"
+
+def _resolve_api_key() -> tuple[str, str]:
+    """Returns (key, source) where source is 'env', 'file', or 'generated'."""
+    env = os.environ.get("PRIVLLM_KEY")
+    if env:
+        return env, "env"
+    if KEY_FILE.exists():
+        try:
+            k = KEY_FILE.read_text(encoding="utf-8").strip()
+            if k:
+                return k, "file"
+        except Exception:
+            pass
+    k = secrets.token_hex(24)
+    try:
+        KEY_FILE.write_text(k, encoding="utf-8")
+        if os.name == "nt":
+            import subprocess as _sp, getpass
+            user = getpass.getuser()
+            _sp.run(
+                ["icacls", str(KEY_FILE), "/inheritance:r", "/grant:r", f"{user}:(R)"],
+                capture_output=True, timeout=10,
+            )
+    except Exception:
+        pass
+    return k, "generated"
+
+API_KEY, KEY_SOURCE = _resolve_api_key()
+DEFAULT_THREADS = int(os.environ.get("PRIVLLM_THREADS", "20"))
+DEFAULT_CTX = int(os.environ.get("PRIVLLM_CTX", "4096"))
+ALLOW_WARN = os.environ.get("PRIVLLM_ALLOW_WARN", "1") == "1"
+
+# ---------- Setup ----------
+
+auditor = GGUFStaticAuditor()
+audit_store = AuditStore(AUDIT_STORE_PATH)
+
+containment = WindowsFirewallContainment(LLAMA_SERVER)
+
+manager = ModelManager(
+    llama_server=LLAMA_SERVER,
+    models_dir=MODELS_DIR,
+    logs_dir=LOGS_DIR,
+    auditor=auditor,
+    audit_store=audit_store,
+    containment=containment,
+    default_threads=DEFAULT_THREADS,
+    default_ctx=DEFAULT_CTX,
+)
+
+downloader = DownloadManager(MODELS_DIR)
+
+atexit.register(manager.stop_all)
+
+# ---------- Startup orphan cleanup ----------
+
+from .orphan_cleanup import cleanup_orphans
+
+_keep_orphans = os.environ.get("PRIVLLM_KEEP_ORPHANS", "0") == "1"
+_orphan_report = cleanup_orphans(LLAMA_SERVER, keep=_keep_orphans)
+if _orphan_report.total_found:
+    print(
+        f"[startup] Found {_orphan_report.total_found} orphan llama-server process(es); "
+        f"killed={len(_orphan_report.killed)} kept={len(_orphan_report.kept)} "
+        f"errors={len(_orphan_report.errors)}"
+    )
+    for k in _orphan_report.killed:
+        print(f"  killed pid={k['pid']} rss={k.get('rss_mb', '?')}MB")
+
+app = FastAPI(title="PrivLLM Supervisor", version="0.2.0")
+
+# CORS: The installed Tauri app runs on http://tauri.localhost.
+# Since we bind strictly to 127.0.0.1, allowing * is safe and robust.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- Auth ----------
+
+def require_key(authorization: Optional[str] = Header(None)) -> None:
+    if not authorization:
+        raise HTTPException(401, "Missing Authorization header")
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Authorization must be 'Bearer <key>'")
+    if not secrets.compare_digest(authorization[7:], API_KEY):
+        raise HTTPException(401, "Invalid API key")
+
+
+# ---------- Public ----------
+
+@app.get("/health")
+def health() -> dict:
+    c = containment.verify()
+    return {
+        "status": "ok",
+        "service": "privllm-supervisor",
+        "version": "0.4.0",
+        "running_servers": len(manager.running()),
+        "auditor": auditor.name,
+        "allow_warn": ALLOW_WARN,
+        "containment": {
+            "name": c.name,
+            "active": c.active,
+            "rule_present": c.rule_present,
+            "rule_correct": c.rule_correct,
+            "elevated": c.elevated,
+        },
+        "startup_orphans": {
+            "found": _orphan_report.total_found,
+            "killed": len(_orphan_report.killed),
+            "kept": len(_orphan_report.kept),
+            "errors": _orphan_report.errors,
+        },
+    }
+
+
+# ---------- OpenAI-compatible surface ----------
+
+@app.get("/v1/models", dependencies=[Depends(require_key)])
+def list_models() -> dict:
+    out = []
+    for m in manager.list_models():
+        report = manager.get_cached_report(m["id"])
+        # Only expose models that are pass or warn (fail and never-audited are hidden)
+        if report and report.status in ("pass", "warn"):
+            out.append({
+                "id": m["id"],
+                "object": "model",
+                "owned_by": "local",
+                "size_bytes": m["size_bytes"],
+            })
+    return {"object": "list", "data": out}
+
+
+@app.post("/v1/chat/completions", dependencies=[Depends(require_key)])
+async def chat_completions(request: Request):
+    body = await request.json()
+    model_id = body.get("model")
+    if not model_id:
+        raise HTTPException(400, "Missing 'model' field")
+
+    handle = manager.find_by_model(model_id)
+    if not handle:
+        try:
+            handle = manager.start(model_id, allow_warn=ALLOW_WARN)
+        except AuditRefused as e:
+            raise HTTPException(403, str(e))
+        except Exception as e:
+            raise HTTPException(503, f"Auto-start failed: {e}")
+
+    upstream = f"http://127.0.0.1:{handle.port}/v1/chat/completions"
+
+    if body.get("stream", False):
+        async def stream():
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream("POST", upstream, json=body) as resp:
+                    async for chunk in resp.aiter_bytes():
+                        yield chunk
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    async with httpx.AsyncClient(timeout=600.0) as client:
+        r = await client.post(upstream, json=body)
+    return JSONResponse(content=r.json(), status_code=r.status_code)
+
+
+# ---------- Admin: audit ----------
+
+@app.get("/admin/models", dependencies=[Depends(require_key)])
+def admin_models() -> dict:
+    items = []
+    for m in manager.list_models():
+        report = manager.get_cached_report(m["id"])
+        items.append({
+            "id": m["id"],
+            "size_bytes": m["size_bytes"],
+            "audit_status": report.status if report else "un_audited",
+            "audit_sha256": report.sha256 if report else None,
+            "audit_findings_count": len(report.findings) if report else 0,
+        })
+    return {"models": items}
+
+@app.delete("/admin/models/{model_id}", dependencies=[Depends(require_key)])
+def admin_delete_model(model_id: str) -> dict:
+    # 1. Stop the server if it's running
+    handle = manager.find_by_model(model_id)
+    if handle is not None:
+        manager.stop(handle.id)
+    
+    # 2. Verify the model exists
+    model = manager.get_model(model_id)
+    if not model:
+        raise HTTPException(404, f"Model not found: {model_id}")
+    
+    # 3. Delete the file
+    path = Path(model["path"])
+    try:
+        path.unlink()
+    except Exception as e:
+        raise HTTPException(500, f"Failed to delete file: {e}")
+        
+    return {"status": "deleted", "model_id": model_id}
+
+@app.post("/admin/audit/{model_id}", dependencies=[Depends(require_key)])
+def admin_audit(model_id: str, force: bool = False) -> dict:
+    try:
+        report = manager.audit_model(model_id, force=force)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return report.to_dict()
+
+
+@app.get("/admin/audit/{model_id}", dependencies=[Depends(require_key)])
+def admin_get_audit(model_id: str) -> dict:
+    if not manager.get_model(model_id):
+        raise HTTPException(404, f"Model not found: {model_id}")
+    report = manager.get_cached_report(model_id)
+    if not report:
+        raise HTTPException(
+            404, f"No cached audit for '{model_id}'. POST /admin/audit/{model_id} to run one."
+        )
+    return report.to_dict()
+
+
+# ---------- Admin: lifecycle ----------
+
+@app.get("/admin/running", dependencies=[Depends(require_key)])
+def admin_running() -> dict:
+    return {"servers": manager.running()}
+
+
+@app.post("/admin/start/{model_id}", dependencies=[Depends(require_key)])
+def admin_start(
+    model_id: str,
+    threads: Optional[int] = None,
+    ctx: Optional[int] = None,
+    allow_warn: Optional[bool] = None,
+    reuse_if_running: bool = True,
+) -> dict:
+    aw = ALLOW_WARN if allow_warn is None else allow_warn
+
+    # Dedup: if a server for this model is already running and reuse was requested,
+    # return the existing handle instead of spawning a second one.
+    if reuse_if_running and threads is None and ctx is None:
+        existing = manager.find_by_model(model_id)
+        if existing is not None:
+            return {
+                "server_id": existing.id,
+                "model_id": existing.model_id,
+                "port": existing.port,
+                "status": existing.status,
+                "log_path": str(existing.log_path),
+                "reused": True,
+            }
+
+    try:
+        h = manager.start(model_id, threads=threads, ctx=ctx, allow_warn=aw)
+    except AuditRefused as e:
+        raise HTTPException(403, str(e))
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {
+        "server_id": h.id, "model_id": h.model_id, "port": h.port,
+        "status": h.status, "log_path": str(h.log_path), "reused": False,
+    }
+
+
+@app.post("/admin/stop/{server_id}", dependencies=[Depends(require_key)])
+def admin_stop(server_id: str) -> dict:
+    if not manager.stop(server_id):
+        raise HTTPException(404, f"Unknown server id: {server_id}")
+    return {"status": "stopped", "server_id": server_id}
+
+
+@app.post("/admin/stop-all", dependencies=[Depends(require_key)])
+def admin_stop_all() -> dict:
+    before = len(manager.running())
+    manager.stop_all()
+    return {"stopped": before}
+
+# ---------- Admin: isolation / containment ----------
+
+@app.get("/admin/isolation/status", dependencies=[Depends(require_key)])
+def admin_isolation_status() -> dict:
+    return containment.verify().to_dict()
+
+
+@app.post("/admin/isolation/setup", dependencies=[Depends(require_key)])
+def admin_isolation_setup() -> dict:
+    status = containment.setup()
+    return status.to_dict()
+
+
+@app.post("/admin/isolation/teardown", dependencies=[Depends(require_key)])
+def admin_isolation_teardown() -> dict:
+    status = containment.teardown()
+    return status.to_dict()
+
+
+@app.post("/admin/isolation/check/{server_id}", dependencies=[Depends(require_key)])
+def admin_isolation_check(server_id: str) -> dict:
+    handle = manager.servers.get(server_id)
+    if handle is None or handle.process.poll() is not None:
+        raise HTTPException(404, f"No live server with id '{server_id}'")
+    oc = containment.check_outbound(handle.process.pid)
+    return {
+        "server_id": server_id,
+        "pid": handle.process.pid,
+        "outbound": oc.to_dict(),
+        "job_active_processes": (
+            handle.job.active_process_count() if handle.job is not None else None
+        ),
+    }
+
+
+@app.post("/admin/isolation/verify/{server_id}", dependencies=[Depends(require_key)])
+def admin_isolation_verify(server_id: str) -> dict:
+    """End-to-end check: verify rule, run a test inference, re-check outbound."""
+    handle = manager.servers.get(server_id)
+    if handle is None or handle.process.poll() is not None:
+        raise HTTPException(404, f"No live server with id '{server_id}'")
+
+    status = containment.verify()
+
+    # Baseline outbound before inference
+    before = containment.check_outbound(handle.process.pid)
+
+    # Run a small test inference directly against the child (bypass supervisor proxy)
+    upstream = f"http://127.0.0.1:{handle.port}/v1/chat/completions"
+    test_body = {
+        "model": handle.model_id,
+        "messages": [{"role": "user", "content": "Reply with exactly: ISO_OK"}],
+        "max_tokens": 8,
+        "temperature": 0.0,
+        "stream": False,
+    }
+    inference_ok = False
+    inference_error: Optional[str] = None
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            r = client.post(upstream, json=test_body)
+            r.raise_for_status()
+            body = r.json()
+            text = (body.get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", ""))
+            inference_ok = "ISO_OK" in text
+    except Exception as e:
+        inference_error = f"{type(e).__name__}: {e}"
+
+    # Re-check outbound after inference
+    after = containment.check_outbound(handle.process.pid)
+
+    return {
+        "server_id": server_id,
+        "pid": handle.process.pid,
+        "containment": status.to_dict(),
+        "before": before.to_dict(),
+        "after": after.to_dict(),
+        "inference": {
+            "ok": inference_ok,
+            "error": inference_error,
+        },
+        "job_active_processes": (
+            handle.job.active_process_count() if handle.job is not None else None
+        ),
+        "verdict": (
+            "PASS"
+            if (status.active and inference_ok
+                and len(before.non_loopback) == 0
+                and len(after.non_loopback) == 0)
+            else "FAIL"
+        ),
+    }
+
+@app.get("/admin/isolation/job/{server_id}", dependencies=[Depends(require_key)])
+def admin_isolation_job(server_id: str) -> dict:
+    handle = manager.servers.get(server_id)
+    if handle is None or handle.process.poll() is not None:
+        raise HTTPException(404, f"No live server with id '{server_id}'")
+    if handle.job is None:
+        raise HTTPException(400, "No job object attached to this server")
+    return {
+        "server_id": server_id,
+        "pid": handle.process.pid,
+        "members": handle.job.list_members(),
+        "active_process_count": handle.job.active_process_count(),
+    }
+
+@app.get("/admin/orphans/scan", dependencies=[Depends(require_key)])
+def admin_orphans_scan() -> dict:
+    """Diagnostic: show exactly what psutil sees for llama-server processes.
+
+    This endpoint runs the same filter logic as startup orphan cleanup,
+    so it will show why a given process was or was not found.
+    """
+    import psutil
+    target = LLAMA_SERVER.resolve()
+    seen: list[dict] = []
+    for p in psutil.process_iter(attrs=["pid", "name", "exe"]):
+        try:
+            name = (p.info.get("name") or "").lower()
+            if "llama-server" not in name and "llama_server" not in name:
+                continue
+            exe = p.info.get("exe")
+            entry = {
+                "pid": p.info["pid"],
+                "name": p.info.get("name"),
+                "exe": exe,
+                "exe_resolved": str(Path(exe).resolve()) if exe else None,
+                "exe_matches_target": (Path(exe).resolve() == target) if exe else None,
+                "matches_name_filter": True,
+            }
+            if exe is None:
+                entry["reason_skipped"] = "exe_unreadable"
+            elif Path(exe).resolve() != target:
+                entry["reason_skipped"] = "path_mismatch"
+                entry["target"] = str(target)
+            else:
+                entry["reason_skipped"] = None
+            seen.append(entry)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return {
+        "target": str(target),
+        "candidates_seen": seen,
+        "would_be_found": sum(1 for e in seen if e.get("reason_skipped") is None),
+        "startup_orphan_report": _orphan_report.to_dict(),
+    }
+
+@app.get("/admin/downloads", dependencies=[Depends(require_key)])
+def list_downloads():
+    return {"downloads": downloader.list_tasks()}
+
+@app.post("/admin/download", dependencies=[Depends(require_key)])
+def start_download(url: str, filename: str, background_tasks: BackgroundTasks):
+    try:
+        task = downloader.start_download(url, filename)
+        # We pass the coroutine to background_tasks. FastAPI handles awaiting it.
+        background_tasks.add_task(downloader.execute_download, task.id)
+        return task.to_dict()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+@app.get("/admin/hf/search", dependencies=[Depends(require_key)])
+async def hf_search(q: str):
+    # Search for GGUF models, sorted by downloads
+    url = f"https://huggingface.co/api/models?search={q}&filter=gguf&limit=20&sort=downloads&direction=-1"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            return {
+                "results": [
+                    {
+                        "id": m["id"],
+                        "downloads": m.get("downloads", 0),
+                        "likes": m.get("likes", 0),
+                    }
+                    for m in data
+                ]
+            }
+        except Exception as e:
+            raise HTTPException(502, f"Hugging Face search failed: {e}")
+
+@app.get("/admin/hf/files", dependencies=[Depends(require_key)])
+async def hf_files(repo_id: str):
+    url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            files = []
+            for f in data:
+                if f.get("type") == "file" and f.get("path", "").endswith(".gguf"):
+                    files.append({
+                        "filename": f["path"],
+                        "size": f.get("size", 0)
+                    })
+            # Sort files by size ascending (usually smallest quant first)
+            files.sort(key=lambda x: x["size"])
+            return {"repo_id": repo_id, "files": files}
+        except Exception as e:
+            raise HTTPException(502, f"Failed to fetch repo files: {e}")
+
+@app.get("/admin/telemetry", dependencies=[Depends(require_key)])
+def admin_telemetry() -> dict:
+    return {"sensors": manager.get_telemetry_and_enforce()}
+
+# ---------- Entrypoint ----------
+
+def main() -> None:
+    import uvicorn
+
+    cstatus = containment.verify()
+
+    # Auto-setup: if elevated but no rule exists for this binary path,
+    # create one now. This handles the case of the installer moving
+    # llama-server.exe to %LOCALAPPDATA%\PrivLLM\bin, which has a new
+    # path that doesn't match the rule created in dev.
+    if not cstatus.active and containment.is_elevated():
+        print("[startup] Containment not active but process is elevated - auto-creating firewall rule...")
+        cstatus = containment.setup()
+        if cstatus.active:
+            print("[startup] Firewall rule created successfully.")
+        else:
+            print(f"[startup] Auto-setup failed: {cstatus.errors}")
+
+    print("\n" + "=" * 64)
+    print("  PrivLLM Supervisor v0.4 (audit + containment + orphan cleanup)")
+    print("=" * 64)
+    print(f"  Listening:    http://127.0.0.1:8079")
+    print(f"  API Key:      {API_KEY}  (source: {KEY_SOURCE})")
+    print(f"  Key file:     {KEY_FILE}")
+    print(f"  Auditor:      {auditor.name}")
+    print(f"  Containment:  {cstatus.name}")
+    print(f"    active:     {cstatus.active}")
+    print(f"    rule:       {cstatus.rule_present} (correct={cstatus.rule_correct})")
+    print(f"    elevated:   {cstatus.elevated}")
+    print(f"  Orphans:      found={_orphan_report.total_found} "
+          f"killed={len(_orphan_report.killed)} kept={len(_orphan_report.kept)}")
+    if not cstatus.active:
+        print(f"  !! Containment not active. Run POST /admin/isolation/setup")
+        print(f"     from an ELEVATED supervisor to create the rule.")
+    print("=" * 64 + "\n")
+
+    uvicorn.run(app, host="127.0.0.1", port=8079, log_level="info")
+
+if __name__ == "__main__":
+    main()

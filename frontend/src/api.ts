@@ -1,0 +1,135 @@
+import type {
+  ChatMessage,
+  DownloadTask,
+  HealthInfo,
+  ModelInfo,
+  ServerInfo,
+  AuditReport,
+} from "./types";
+
+const BASE = "http://127.0.0.1:8079";
+
+export class SupervisorApi {
+  constructor(private apiKey: string) {}
+
+  private async req<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const res = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        ...(init.headers || {}),
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`${res.status} ${res.statusText}: ${text}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  searchHF(q: string) {
+    return this.req<{ results: { id: string; downloads: number; likes: number }[] }>(
+      `/admin/hf/search?q=${encodeURIComponent(q)}`
+    );
+  }
+
+  getHFFiles(repoId: string) {
+    return this.req<{ repo_id: string; files: { filename: string; size: number }[] }>(
+      `/admin/hf/files?repo_id=${encodeURIComponent(repoId)}`
+    );
+  }
+
+  getDownloads() {
+    return this.req<{ downloads: DownloadTask[] }>("/admin/downloads");
+  }
+
+  startDownload(url: string, filename: string) {
+    const params = new URLSearchParams({ url, filename });
+    return this.req<DownloadTask>(`/admin/download?${params.toString()}`, { method: "POST" });
+  }
+
+  health() {
+    return this.req<HealthInfo>("/health");
+  }
+  getTelemetry() {
+    return this.req<{ sensors: any[] }>("/admin/telemetry");
+  }
+  models() {
+    return this.req<{ models: ModelInfo[] }>("/admin/models");
+  }
+  running() {
+    return this.req<{ servers: ServerInfo[] }>("/admin/running");
+  }
+  getAudit(modelId: string) {
+    return this.req<AuditReport>(`/admin/audit/${encodeURIComponent(modelId)}`);
+  }
+
+  deleteModel(modelId: string) {
+    return this.req<{ status: string }>(
+      `/admin/models/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  startModel(id: string, settings?: { threads?: number; ctx?: number }) {
+    let url = `/admin/start/${encodeURIComponent(id)}?reuse_if_running=false`;
+    if (settings?.threads) url += `&threads=${settings.threads}`;
+    if (settings?.ctx) url += `&ctx=${settings.ctx}`;
+    return this.req<{ server_id: string; port: number }>(url, { method: "POST" });
+  }
+
+  stopAll() {
+    return this.req<{ stopped: number }>("/admin/stop-all", { method: "POST" });
+  }
+
+  async *streamChat(
+    model: string,
+    messages: ChatMessage[],
+    maxTokens: number = 1024,
+    temperature: number = 0.7,
+    signal?: AbortSignal,
+  ): AsyncGenerator<string, void, unknown> {
+    const res = await fetch(`${BASE}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: maxTokens,
+        temperature,
+        stream: true,
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+    
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith("data: ")) continue;
+        const payload = t.slice(6).trim();
+        if (payload === "[DONE]") return;
+        try {
+          const obj = JSON.parse(payload);
+          const delta: string | undefined =
+            obj.choices?.[0]?.delta?.content;
+          if (delta) yield delta;
+        } catch {
+          /* malformed SSE line, skip */
+        }
+      }
+    }
+  }
+}

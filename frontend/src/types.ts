@@ -1,0 +1,87 @@
+export interface ModelInfo {
+  id: string;
+  size_bytes: number;
+  audit_status: "pass" | "warn" | "fail" | "un_audited";
+  audit_sha256: string | null;
+  audit_findings_count: number;
+}
+
+export interface ServerInfo {
+  id: string;
+  model_id: string;
+  port: number;
+  status: string;
+  uptime_seconds: number;
+  pid: number | null;
+  log_path: string;
+  job_active_processes?: number;
+  containment_at_spawn?: { active: boolean; rule_name_sha: string };
+}
+
+export interface HealthInfo {
+  status: string;
+  service: string;
+  version: string;
+  running_servers: number;
+  auditor: string;
+  allow_warn: boolean;
+  containment: {
+    name: string;
+    active: boolean;
+    rule_present: boolean;
+    rule_correct: boolean;
+    elevated: boolean;
+  };
+  startup_orphans: {
+    found: number;
+    killed: number;
+    kept: number;
+    errors: string[];
+  };
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface AuditFinding {
+  severity: "info" | "warn" | "fail";
+  code: string;
+  message: string;
+  details: Record<string, any>;
+}
+
+export interface AuditReport {
+  model_id: string;
+  model_path: string;
+  sha256: string;
+  size_bytes: number;
+  audited_at: number;
+  auditor: string;
+  status: "pass" | "warn" | "fail";
+  findings: AuditFinding[];
+}
+
+export interface InferenceSettings {
+  threads: number;
+  ctx: number;
+  maxTokens: number;
+  temperature: number;
+}
+
+export interface StoredSession {
+  model_id: string | null;
+  messages: ChatMessage[];
+}
+
+export interface DownloadTask {
+  id: string;
+  url: string;
+  filename: string;
+  status: "pending" | "downloading" | "completed" | "error";
+  downloaded_bytes: number;
+  total_bytes: number;
+  error: string | null;
+  started_at: number;
+}
