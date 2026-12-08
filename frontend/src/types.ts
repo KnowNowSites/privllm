@@ -85,3 +85,21 @@ export interface DownloadTask {
   error: string | null;
   started_at: number;
 }
+
+export interface ConversationInfo {
+  id: string;
+  title: string;
+  model_id: string | null;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+}
+
+export interface ConversationDetail extends ConversationInfo {
+  messages: {
+    id: number;
+    role: "user" | "assistant" | "system";
+    content: string;
+    created_at: number;
+  }[];
+}

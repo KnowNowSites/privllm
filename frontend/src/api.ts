@@ -5,6 +5,8 @@ import type {
   ModelInfo,
   ServerInfo,
   AuditReport,
+  ConversationInfo,
+  ConversationDetail,
 } from "./types";
 
 const BASE = "http://127.0.0.1:8079";
@@ -81,6 +83,40 @@ export class SupervisorApi {
 
   stopAll() {
     return this.req<{ stopped: number }>("/admin/stop-all", { method: "POST" });
+  }
+
+  // --- Conversations ---
+  getConversations() {
+    return this.req<{ conversations: ConversationInfo[] }>("/admin/conversations");
+  }
+
+  createConversation(modelId?: string) {
+    const params = new URLSearchParams();
+    if (modelId) params.append("model_id", modelId);
+    return this.req<ConversationInfo>(`/admin/conversations?${params.toString()}`, { method: "POST" });
+  }
+
+  getConversation(id: string) {
+    return this.req<ConversationDetail>(`/admin/conversations/${id}`);
+  }
+
+  deleteConversation(id: string) {
+    return this.req<{ status: string }>(`/admin/conversations/${id}`, { method: "DELETE" });
+  }
+
+  updateConversation(id: string, modelId?: string, title?: string) {
+    const params = new URLSearchParams();
+    if (modelId) params.append("model_id", modelId);
+    if (title) params.append("title", title);
+    return this.req<{ status: string; id: string }>(
+      `/admin/conversations/${id}?${params.toString()}`,
+      { method: "PATCH" }
+    );
+  }
+
+  appendMessage(convId: string, role: string, content: string) {
+    const params = new URLSearchParams({ role, content });
+    return this.req<{ id: number }>(`/admin/conversations/${convId}/messages?${params.toString()}`, { method: "POST" });
   }
 
   async *streamChat(

@@ -32,3 +32,6 @@ Thumbs.db
 # ---- Python bytecode ----
 __pycache__/
 *.pyc
+
+# ---- Dev-mode SQLite database (installed app uses %LOCALAPPDATA%\PrivLLM\data\) ----
+/data/

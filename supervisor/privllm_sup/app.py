@@ -19,6 +19,7 @@ from .manager import AuditRefused, ModelManager
 from .containment import ContainmentStatus, WindowsFirewallContainment
 from .job_object import JobObjectError
 from .downloader import DownloadManager
+from .conversations import ConversationStore
 from fastapi.middleware.cors import CORSMiddleware
 
 # Windows asyncio emits spurious ConnectionResetError tracebacks when a client
@@ -97,6 +98,8 @@ manager = ModelManager(
 )
 
 downloader = DownloadManager(MODELS_DIR)
+CONVERSATIONS_DB = BASE / "data" / "conversations.db"
+conv_store = ConversationStore(CONVERSATIONS_DB)
 
 atexit.register(manager.stop_all)
 
@@ -540,6 +543,65 @@ async def hf_files(repo_id: str):
 @app.get("/admin/telemetry", dependencies=[Depends(require_key)])
 def admin_telemetry() -> dict:
     return {"sensors": manager.get_telemetry_and_enforce()}
+
+# ---------- Admin: conversations ----------
+
+@app.get("/admin/conversations", dependencies=[Depends(require_key)])
+def list_conversations() -> dict:
+    return {"conversations": conv_store.list_conversations()}
+
+
+@app.post("/admin/conversations", dependencies=[Depends(require_key)])
+def create_conversation(
+    title: str = "New Chat",
+    model_id: Optional[str] = None,
+) -> dict:
+    return conv_store.create_conversation(title=title, model_id=model_id)
+
+
+@app.get("/admin/conversations/{conv_id}", dependencies=[Depends(require_key)])
+def get_conversation(conv_id: str) -> dict:
+    conv = conv_store.get_conversation(conv_id)
+    if conv is None:
+        raise HTTPException(404, f"Conversation not found: {conv_id}")
+    return conv
+
+
+@app.patch("/admin/conversations/{conv_id}", dependencies=[Depends(require_key)])
+def update_conversation(
+    conv_id: str,
+    title: Optional[str] = None,
+    model_id: Optional[str] = None,
+) -> dict:
+    if not conv_store.update_conversation(conv_id, title=title, model_id=model_id):
+        raise HTTPException(404, f"Conversation not found: {conv_id}")
+    return {"status": "updated", "id": conv_id}
+
+
+@app.delete("/admin/conversations/{conv_id}", dependencies=[Depends(require_key)])
+def delete_conversation(conv_id: str) -> dict:
+    if not conv_store.delete_conversation(conv_id):
+        raise HTTPException(404, f"Conversation not found: {conv_id}")
+    return {"status": "deleted", "id": conv_id}
+
+
+@app.post(
+    "/admin/conversations/{conv_id}/messages",
+    dependencies=[Depends(require_key)],
+)
+def append_message(conv_id: str, role: str, content: str) -> dict:
+    try:
+        return conv_store.append_message(conv_id, role, content)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.delete(
+    "/admin/conversations/{conv_id}/messages",
+    dependencies=[Depends(require_key)],
+)
+def clear_messages(conv_id: str) -> dict:
+    return {"deleted": conv_store.clear_messages(conv_id)}
 
 # ---------- Entrypoint ----------
 

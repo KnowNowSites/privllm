@@ -22,6 +22,7 @@ fn ensure_runtime_layout(app: &tauri::App) -> Result<(), String> {
     std::fs::create_dir_all(rt.join("models")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(rt.join("logs")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(rt.join("audit")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(rt.join("data")).map_err(|e| e.to_string())?;
 
     // Skip copy if llama-server.exe already present
     if bin.join("llama-server.exe").exists() {
