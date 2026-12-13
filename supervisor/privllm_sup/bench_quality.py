@@ -243,27 +243,34 @@ REASONING_TEMPERATURE = 0.0
 def _extract_final_number(text: str) -> Optional[str]:
     """Extract the final numeric answer from a model response.
 
-    Handles common formats:
-      - "The answer is 42."
-      - "#### 42"
-      - "So the final answer is 42"
-      - Just a bare number at the end
+    Handles:
+      - "#### 42" / "#### $42" / "#### 70,000" / "#### 6.6"
+      - "the answer is 42"
+      - Fallback: last numeric token in the response
+
+    Commas in thousands are stripped before matching, and any leading
+    currency symbols are ignored.
     """
+    # Pre-process: strip $ and thousands separators, but keep decimal points.
+    # Important: don't strip commas inside words like "hello, world" — only
+    # commas that sit between two digits.
+    clean = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+
     # GSM8K canonical format: #### followed by number
-    m = re.search(r"####\s*(-?\d+(?:\.\d+)?)", text)
+    m = re.search(r"####\s*\$?\s*(-?\d+(?:\.\d+)?)", clean)
     if m:
         return m.group(1)
 
     # "the answer is X"
     m = re.search(
-        r"(?:the\s+)?(?:final\s+)?answer\s+is[:\s]*\$?(-?\d+(?:\.\d+)?)",
-        text, re.IGNORECASE,
+        r"(?:the\s+)?(?:final\s+)?answer\s+is[:\s]*\$?\s*(-?\d+(?:\.\d+)?)",
+        clean, re.IGNORECASE,
     )
     if m:
         return m.group(1)
 
-    # Last number in the response
-    numbers = re.findall(r"-?\d+(?:\.\d+)?", text)
+    # Fallback: last standalone number
+    numbers = re.findall(r"-?\d+(?:\.\d+)?", clean)
     if numbers:
         return numbers[-1]
 
