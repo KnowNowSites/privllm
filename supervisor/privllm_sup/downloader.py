@@ -35,7 +35,8 @@ class DownloadTask:
 
 class DownloadManager:
     def __init__(self, models_dir: Path):
-        self.models_dir = models_dir
+        self.models_dir = Path(models_dir)
+        self.models_dir.mkdir(parents=True, exist_ok=True)
         self.tasks: dict[str, DownloadTask] = {}
 
     def list_tasks(self) -> list[dict]:

@@ -20,6 +20,8 @@ from .containment import ContainmentStatus, WindowsFirewallContainment
 from .job_object import JobObjectError
 from .downloader import DownloadManager
 from .conversations import ConversationStore
+from .bench_store import BenchmarkStore
+from .benchmarks import BenchmarkOrchestrator
 from fastapi.middleware.cors import CORSMiddleware
 
 # Windows asyncio emits spurious ConnectionResetError tracebacks when a client
@@ -100,6 +102,9 @@ manager = ModelManager(
 downloader = DownloadManager(MODELS_DIR)
 CONVERSATIONS_DB = BASE / "data" / "conversations.db"
 conv_store = ConversationStore(CONVERSATIONS_DB)
+BENCHMARKS_DB = BASE / "data" / "benchmarks.db"
+bench_store = BenchmarkStore(BENCHMARKS_DB)
+bench_orch = BenchmarkOrchestrator(manager, bench_store)
 
 atexit.register(manager.stop_all)
 
@@ -602,6 +607,47 @@ def append_message(conv_id: str, role: str, content: str) -> dict:
 )
 def clear_messages(conv_id: str) -> dict:
     return {"deleted": conv_store.clear_messages(conv_id)}
+
+# ---------- Admin: LIQE benchmarks ----------
+
+@app.post("/admin/benchmarks/run", dependencies=[Depends(require_key)])
+def start_benchmark(model_id: str) -> dict:
+    if manager.get_model(model_id) is None:
+        raise HTTPException(404, f"Model not found: {model_id}")
+    task = bench_orch.start_run(model_id)
+    return task
+
+
+@app.get("/admin/benchmarks/status/{task_id}", dependencies=[Depends(require_key)])
+def get_benchmark_status(task_id: str) -> dict:
+    task = bench_orch.get_task(task_id)
+    if not task:
+        raise HTTPException(404, f"Task not found: {task_id}")
+    return task
+
+
+@app.get("/admin/benchmarks/recent", dependencies=[Depends(require_key)])
+def list_recent_benchmarks() -> dict:
+    return {"tasks": bench_orch.list_recent()}
+
+
+@app.get("/admin/benchmarks/results/{model_id}", dependencies=[Depends(require_key)])
+def get_benchmark_result(model_id: str) -> dict:
+    result = bench_store.get_latest(model_id)
+    if result is None:
+        raise HTTPException(404, f"No benchmark found for model: {model_id}")
+    return result
+
+
+@app.get("/admin/benchmarks/leaderboard", dependencies=[Depends(require_key)])
+def get_leaderboard() -> dict:
+    return {"leaderboard": bench_store.get_leaderboard()}
+
+
+@app.delete("/admin/benchmarks/results/{model_id}", dependencies=[Depends(require_key)])
+def clear_benchmark(model_id: str) -> dict:
+    count = bench_store.delete_for_model(model_id)
+    return {"deleted": count, "model_id": model_id}
 
 # ---------- Entrypoint ----------
 
