@@ -103,3 +103,39 @@ export interface ConversationDetail extends ConversationInfo {
     created_at: number;
   }[];
 }
+
+export interface BenchmarkMetric {
+  value: number | string;
+  verdict: "PASS" | "WARN" | "FAIL";
+}
+
+export interface BenchmarkResult {
+  id?: number;
+  model_id: string;
+  sha256: string | null;
+  timestamp: number;
+  load_time_s: number | null;
+  ttft_s: number | null;
+  gen_speed_tps: number | null;
+  peak_ram_mb: number | null;
+  stability: string;
+  verdict: "PASS" | "WARN" | "FAIL";
+  details: {
+    metrics: Record<string, BenchmarkMetric>;
+    prompt: string;
+    max_tokens: number;
+    ctx: number;
+  };
+  error?: string | null;
+}
+
+export interface BenchmarkTask {
+  task_id: string;
+  model_id: string;
+  status: "queued" | "running" | "completed" | "error";
+  progress: string;
+  started_at: number;
+  finished_at: number | null;
+  result: BenchmarkResult | null;
+  error: string | null;
+}

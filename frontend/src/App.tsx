@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { SupervisorApi } from "./api";
 import type {
   AuditReport,
+  BenchmarkResult,
+  BenchmarkTask,
   ChatMessage,
   ConversationInfo,
   DownloadTask,
@@ -13,6 +15,27 @@ import type {
 } from "./types";
 import { Modal } from "./Modal";
 import { MarkdownMessage } from "./MarkdownMessage";
+
+// ============================================================
+// Helpers
+// ============================================================
+
+function verdictColor(v: string | undefined): string {
+  if (v === "PASS") return "#0a7";
+  if (v === "WARN") return "#c70";
+  if (v === "FAIL") return "#c00";
+  return "#888";
+}
+
+function relativeTime(ts: number): string {
+  const diff = Date.now() / 1000 - ts;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+// ============================================================
 
 export default function App() {
   const [api, setApi] = useState<SupervisorApi | null>(null);
@@ -25,10 +48,10 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [telemetry, setTelemetry] = useState<any[]>([]);
 
-  // Sidebar Tabs
-  const [sidebarTab, setSidebarTab] = useState<"chats" | "models">("chats");
+  // Sidebar
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "models" | "benchmarks">("chats");
 
-  // Conversations State
+  // Conversations
   const [conversations, setConversations] = useState<ConversationInfo[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
 
@@ -44,14 +67,14 @@ export default function App() {
   const [downloadUrl, setDownloadUrl] = useState("");
   const [downloadName, setDownloadName] = useState("");
 
-  // HF Search State
+  // HF Search
   const [hfQuery, setHfQuery] = useState("");
   const [hfResults, setHfResults] = useState<{ id: string; downloads: number; likes: number }[]>([]);
   const [hfLoading, setHfLoading] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [repoFiles, setRepoFiles] = useState<{ filename: string; size: number }[]>([]);
 
-  // Active Chat State
+  // Chat
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -65,19 +88,28 @@ export default function App() {
   const hasActiveRef = useRef(false);
   hasActiveRef.current = downloads.some(d => d.status === "downloading");
 
-  // Persistence (Settings only)
+  // Benchmarks
+  const [activeBenchmarkTaskId, setActiveBenchmarkTaskId] = useState<string | null>(null);
+  const [activeBenchmarkStatus, setActiveBenchmarkStatus] = useState<BenchmarkTask | null>(null);
+  const [showBenchmarkModal, setShowBenchmarkModal] = useState(false);
+  const [showResultModal, setShowResultModal] = useState<BenchmarkResult | null>(null);
+  const [leaderboard, setLeaderboard] = useState<BenchmarkResult[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+
+  // ---------- Persistence ----------
+
   useEffect(() => {
     localStorage.setItem("privllm_settings", JSON.stringify(settings));
   }, [settings]);
 
-  // Boot with Retry Logic
+  // ---------- Boot ----------
+
   useEffect(() => {
     let isMounted = true;
     (async () => {
       try {
         const key = await invoke<string>("read_supervisor_key");
         const a = new SupervisorApi(key);
-        
         let attempts = 0;
         while (attempts < 20) {
           try {
@@ -100,7 +132,9 @@ export default function App() {
     return () => { isMounted = false; };
   }, []);
 
-  // Poll Downloads
+  // ---------- Polling ----------
+
+  // Downloads
   useEffect(() => {
     if (!api) return;
     let timer: any;
@@ -123,7 +157,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [api]);
 
-  // Poll Telemetry
+  // Telemetry
   useEffect(() => {
     if (!api) return;
     const interval = setInterval(async () => {
@@ -134,6 +168,45 @@ export default function App() {
     }, 1000);
     return () => clearInterval(interval);
   }, [api]);
+
+  // Benchmark status polling
+  useEffect(() => {
+    if (!api || !activeBenchmarkTaskId) return;
+    let cancelled = false;
+    const interval = setInterval(async () => {
+      try {
+        const status = await api.getBenchmarkStatus(activeBenchmarkTaskId);
+        if (cancelled) return;
+        setActiveBenchmarkStatus(status);
+
+        if (status.status === "completed") {
+          setActiveBenchmarkTaskId(null);
+          setShowBenchmarkModal(false);
+          if (status.result) {
+            setShowResultModal(status.result);
+          }
+          loadLeaderboard(api);
+        } else if (status.status === "error") {
+          setActiveBenchmarkTaskId(null);
+          setShowBenchmarkModal(false);
+          setApiError(`Benchmark failed: ${status.error || "unknown error"}`);
+        }
+      } catch {
+        // Transient error — keep polling
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [api, activeBenchmarkTaskId]);
+
+  // Load leaderboard when the Benchmarks tab is selected
+  useEffect(() => {
+    if (sidebarTab === "benchmarks" && api) {
+      loadLeaderboard(api);
+    }
+  }, [sidebarTab, api]);
 
   // Auto-scroll chat
   useEffect(() => {
@@ -147,6 +220,8 @@ export default function App() {
       textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
     }
   }, [input]);
+
+  // ---------- Core helpers ----------
 
   async function refresh(a: SupervisorApi | null = api) {
     if (!a) return;
@@ -168,6 +243,21 @@ export default function App() {
       setConversations(res.conversations);
     } catch {}
   }
+
+  async function loadLeaderboard(a: SupervisorApi | null = api) {
+    if (!a) return;
+    try {
+      setLeaderboardLoading(true);
+      const res = await a.getLeaderboard();
+      setLeaderboard(res.leaderboard);
+    } catch {
+      // ignore
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }
+
+  // ---------- Conversations ----------
 
   async function handleNewChat() {
     if (!api) return;
@@ -210,12 +300,13 @@ export default function App() {
     }
   }
 
+  // ---------- Models ----------
+
   async function handleStart(modelId: string) {
     if (!api) return;
     try {
       await api.startModel(modelId, { threads: settings.threads, ctx: settings.ctx });
       setActiveModel(modelId);
-      // Update conversation's model if one is active
       if (activeConversationId) {
         await api.updateConversation(activeConversationId, modelId);
         await loadConversations();
@@ -249,71 +340,42 @@ export default function App() {
     }
   }
 
-  async function handleSend() {
-    if (!api || !activeModel || !input.trim() || streaming) return;
-    
-    // Ensure we have a conversation
-    let convId = activeConversationId;
-    if (!convId) {
-      const conv = await api.createConversation(activeModel);
-      convId = conv.id;
-      setActiveConversationId(convId);
-    }
-
-    const userMsg: ChatMessage = { role: "user", content: input };
-    const next = [...messages, userMsg];
-    setMessages(next);
-    setInput("");
-    setStreaming(true);
-    setPending("");
-
-    try {
-      await api.appendMessage(convId, "user", input);
-      await loadConversations();
-    } catch {}
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    let acc = "";
-    
-    try {
-      for await (const chunk of api.streamChat(activeModel, next, settings.maxTokens, settings.temperature, controller.signal)) {
-        acc += chunk;
-        setPending(acc);
-      }
-      if (acc) {
-        setMessages([...next, { role: "assistant", content: acc }]);
-        await api.appendMessage(convId, "assistant", acc);
-        await loadConversations();
-      }
-    } catch (e: any) {
-      if (e.name === "AbortError") {
-        if (acc) {
-          setMessages([...next, { role: "assistant", content: acc + "\n\n*(generation stopped)*" }]);
-          try { await api.appendMessage(convId, "assistant", acc + "\n\n*(generation stopped)*"); await loadConversations(); } catch {}
-        }
-      } else {
-        setApiError(String(e));
-      }
-    } finally {
-      setPending("");
-      setStreaming(false);
-      abortControllerRef.current = null;
-    }
-  }
-
-  function handleStopGeneration() {
-    if (abortControllerRef.current) abortControllerRef.current.abort();
-  }
-
-  // Other UI handlers (Audit, Download, etc.)
   async function handleShowAudit(modelId: string) {
     if (!api) return;
     try {
       const report = await api.getAudit(modelId);
       setAuditReport(report);
-    } catch (e) { setApiError(String(e)); }
+    } catch (e) {
+      setApiError(String(e));
+    }
   }
+
+  // ---------- Benchmarks ----------
+
+  async function handleQualify(modelId: string) {
+    if (!api || activeBenchmarkTaskId) return;
+    try {
+      const task = await api.runBenchmark(modelId);
+      setActiveBenchmarkStatus(task);
+      setActiveBenchmarkTaskId(task.task_id);
+      setShowBenchmarkModal(true);
+    } catch (e) {
+      setApiError(String(e));
+    }
+  }
+
+  async function handleDeleteBenchmark(modelId: string) {
+    if (!api) return;
+    if (!confirm(`Clear benchmark result for ${modelId}?`)) return;
+    try {
+      await api.deleteBenchmarkResult(modelId);
+      await loadLeaderboard();
+    } catch (e) {
+      setApiError(String(e));
+    }
+  }
+
+  // ---------- Downloads ----------
 
   async function handleSearchHF() {
     if (!api || !hfQuery.trim()) return;
@@ -351,6 +413,62 @@ export default function App() {
     } catch (e) { setApiError(String(e)); }
   }
 
+  // ---------- Chat ----------
+
+  async function handleSend() {
+    if (!api || !activeModel || !input.trim() || streaming) return;
+    let convId = activeConversationId;
+    if (!convId) {
+      const conv = await api.createConversation(activeModel);
+      convId = conv.id;
+      setActiveConversationId(convId);
+    }
+    const userMsg: ChatMessage = { role: "user", content: input };
+    const next = [...messages, userMsg];
+    setMessages(next);
+    setInput("");
+    setStreaming(true);
+    setPending("");
+    try {
+      await api.appendMessage(convId, "user", input);
+      await loadConversations();
+    } catch {}
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let acc = "";
+    try {
+      for await (const chunk of api.streamChat(activeModel, next, settings.maxTokens, settings.temperature, controller.signal)) {
+        acc += chunk;
+        setPending(acc);
+      }
+      if (acc) {
+        setMessages([...next, { role: "assistant", content: acc }]);
+        await api.appendMessage(convId, "assistant", acc);
+        await loadConversations();
+      }
+    } catch (e: any) {
+      if (e.name === "AbortError") {
+        if (acc) {
+          setMessages([...next, { role: "assistant", content: acc + "\n\n*(generation stopped)*" }]);
+          try { await api.appendMessage(convId, "assistant", acc + "\n\n*(generation stopped)*"); await loadConversations(); } catch {}
+        }
+      } else {
+        setApiError(String(e));
+      }
+    } finally {
+      setPending("");
+      setStreaming(false);
+      abortControllerRef.current = null;
+    }
+  }
+
+  function handleStopGeneration() {
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+  }
+
+  // ---------- Render ----------
+
   if (bootError) return <div style={{ padding: 24, fontFamily: "system-ui" }}><h2>Cannot start PrivLLM</h2><pre style={{ color: "red" }}>{bootError}</pre></div>;
   if (!api) return <div style={{ padding: 24 }}>Connecting…</div>;
 
@@ -358,26 +476,23 @@ export default function App() {
     <div style={{ display: "grid", gridTemplateColumns: "280px 1fr 300px", height: "100vh", fontFamily: "system-ui" }}>
       {/* Left: Sidebar */}
       <aside style={{ borderRight: "1px solid #ddd", display: "flex", flexDirection: "column", background: "#fcfcfc" }}>
-        
-        {/* Sidebar Tabs */}
         <div style={{ display: "flex", borderBottom: "1px solid #ddd" }}>
           <button
             onClick={() => setSidebarTab("chats")}
-            style={{ flex: 1, padding: 10, background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold" }}
-          >
-            Chats
-          </button>
+            style={{ flex: 1, padding: 10, background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
+          >Chats</button>
           <button
             onClick={() => setSidebarTab("models")}
-            style={{ flex: 1, padding: 10, background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold" }}
-          >
-            Models
-          </button>
+            style={{ flex: 1, padding: 10, background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
+          >Models</button>
+          <button
+            onClick={() => setSidebarTab("benchmarks")}
+            style={{ flex: 1, padding: 10, background: sidebarTab === "benchmarks" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "benchmarks" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
+          >Benchmarks</button>
         </div>
 
-        {/* Tab Content */}
         <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
-          
+          {/* === CHATS TAB === */}
           {sidebarTab === "chats" && (
             <>
               <button onClick={handleNewChat} style={{ ...btnStyle, width: "100%", padding: 8, marginBottom: 12, background: "#eef", borderColor: "#ccf" }}>
@@ -401,16 +516,15 @@ export default function App() {
                   </div>
                   <button
                     onClick={(e) => handleDeleteChat(c.id, e)}
-                    style={{ background: "none", border: "none", cursor: "pointer", color: "#c00", padding: "0 4px" }}
+                    style={{ background: "none", border: "none", cursor: "pointer", color: "#c00", padding: "0 4px", fontSize: 16 }}
                     title="Delete"
-                  >
-                    ×
-                  </button>
+                  >×</button>
                 </div>
               ))}
             </>
           )}
 
+          {/* === MODELS TAB === */}
           {sidebarTab === "models" && (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -426,9 +540,65 @@ export default function App() {
                       {m.audit_status}
                     </span>
                   </div>
-                  <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
                     <button onClick={() => handleStart(m.id)} disabled={m.audit_status === "fail"} style={btnStyle}>Start</button>
+                    <button
+                      onClick={() => handleQualify(m.id)}
+                      disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId}
+                      style={{ ...btnStyle, background: "#f0f4ff", borderColor: "#ccf" }}
+                      title="Run performance benchmark"
+                    >Qualify</button>
                     <button onClick={() => handleDelete(m.id)} style={{ ...btnStyle, color: "#c00" }}>Delete</button>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {/* === BENCHMARKS TAB === */}
+          {sidebarTab === "benchmarks" && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <h2 style={{ margin: 0, fontSize: 16 }}>Leaderboard</h2>
+                <button onClick={() => loadLeaderboard()} disabled={leaderboardLoading} style={btnStyle}>
+                  {leaderboardLoading ? "…" : "Refresh"}
+                </button>
+              </div>
+              {leaderboard.length === 0 && !leaderboardLoading && (
+                <div style={{ fontSize: 12, color: "#888", padding: 12, background: "#f5f5f5", borderRadius: 4 }}>
+                  No benchmarks yet. Go to the <b>Models</b> tab and click <b>Qualify</b> on a model to run the first one.
+                </div>
+              )}
+              {leaderboard.map((b) => (
+                <div
+                  key={b.model_id}
+                  style={{ padding: "8px 0", borderBottom: "1px solid #eee", cursor: "pointer" }}
+                  onClick={() => setShowResultModal(b)}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                    <div style={{ fontWeight: 600, fontSize: 12, wordBreak: "break-all", flex: 1 }}>
+                      {b.model_id}
+                    </div>
+                    <span style={{
+                      fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3,
+                      background: verdictColor(b.verdict), color: "#fff"
+                    }}>{b.verdict}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: "#555", marginTop: 4, display: "flex", justifyContent: "space-between" }}>
+                    <span>{b.gen_speed_tps?.toFixed(1) ?? "?"} tok/s</span>
+                    <span>{b.peak_ram_mb ? `${(b.peak_ram_mb / 1024).toFixed(1)} GB` : "?"}</span>
+                    <span style={{ color: "#888" }}>{relativeTime(b.timestamp)}</span>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); handleQualify(b.model_id); }}
+                      disabled={!!activeBenchmarkTaskId}
+                      style={{ ...btnStyle, fontSize: 10, padding: "2px 6px" }}
+                    >Re-run</button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); handleDeleteBenchmark(b.model_id); }}
+                      style={{ ...btnStyle, fontSize: 10, padding: "2px 6px", color: "#c00" }}
+                    >Clear</button>
                   </div>
                 </div>
               ))}
@@ -501,51 +671,26 @@ export default function App() {
           <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: health?.containment.active ? "#0a7" : "#c00" }} />
           Privacy Sensors
         </h3>
-
         {health && (
           <div style={{ lineHeight: 1.7, fontSize: 11, color: "#555", marginBottom: 16 }}>
             <div>Containment: <b style={{ color: health.containment.active ? "#0a7" : "#c00" }}>{health.containment.active ? "ACTIVE" : "INACTIVE"}</b></div>
             <div>Supervisor: v{health.version} (Elevated: {health.containment.elevated ? "yes" : "no"})</div>
           </div>
         )}
-
         {telemetry.length === 0 && <div style={{ fontSize: 12, color: "#888" }}>No active models to monitor.</div>}
-
         {telemetry.map((t: any) => (
           <div key={t.pid} style={{ marginBottom: 16, padding: 10, background: "#fff", border: "1px solid #eee", borderRadius: 6, fontSize: 11 }}>
             <div style={{ fontWeight: "bold", fontSize: 12, marginBottom: 6, wordBreak: "break-all" }}>{t.model_id}</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <div>
-                <div style={{ color: "#666" }}>Disk Read</div>
-                <div style={{ fontFamily: "monospace" }}>{(t.disk_read_bytes / 1024 / 1024).toFixed(1)} MB</div>
-              </div>
-              <div>
-                <div style={{ color: "#666" }}>Disk Write</div>
-                <div style={{ fontFamily: "monospace" }}>{(t.disk_write_bytes / 1024 / 1024).toFixed(1)} MB</div>
-              </div>
-            </div>
-            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #eee" }}>
-              <div style={{ color: "#666", fontSize: 10 }}>System Network (all processes)</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <div>
-                  <div style={{ color: "#666", fontSize: 10 }}>Sent</div>
-                  <div style={{ fontFamily: "monospace" }}>{(t.net_sent_bytes_system / 1024 / 1024).toFixed(1)} MB</div>
-                </div>
-                <div>
-                  <div style={{ color: "#666", fontSize: 10 }}>Recv</div>
-                  <div style={{ fontFamily: "monospace" }}>{(t.net_recv_bytes_system / 1024 / 1024).toFixed(1)} MB</div>
-                </div>
-              </div>
+              <div><div style={{ color: "#666" }}>Disk Read</div><div style={{ fontFamily: "monospace" }}>{(t.disk_read_bytes / 1024 / 1024).toFixed(1)} MB</div></div>
+              <div><div style={{ color: "#666" }}>Disk Write</div><div style={{ fontFamily: "monospace" }}>{(t.disk_write_bytes / 1024 / 1024).toFixed(1)} MB</div></div>
             </div>
             <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #eee", color: "#0a7", fontSize: 10, fontWeight: "bold" }}>
               ● {t.loopback_count} Loopback Socket(s) — Secure
             </div>
-            <div style={{ marginTop: 4, color: "#888", fontSize: 9 }}>
-              Kill switch: ARMED
-            </div>
+            <div style={{ marginTop: 4, color: "#888", fontSize: 9 }}>Kill switch: ARMED</div>
           </div>
         ))}
-
         {downloads.filter(d => d.status === "downloading").length > 0 && (
           <div style={{ marginTop: 24 }}>
             <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>Active Downloads</h4>
@@ -557,17 +702,17 @@ export default function App() {
                   <div style={{ background: "#eee", height: 6, borderRadius: 3, marginTop: 4, overflow: "hidden" }}>
                     <div style={{ background: "#0a7", height: "100%", width: `${pct}%`, transition: "width 0.2s" }} />
                   </div>
-                  <div style={{ color: "#666", fontSize: 10, textAlign: "right", marginTop: 2 }}>{pct}% ({(d.downloaded_bytes / 1e6).toFixed(0)} MB / {(d.total_bytes / 1e6).toFixed(0)} MB)</div>
+                  <div style={{ color: "#666", fontSize: 10, textAlign: "right", marginTop: 2 }}>{pct}%</div>
                 </div>
               );
             })}
           </div>
         )}
-
         {apiError && <div style={{ marginTop: 16, padding: 8, background: "#fee", border: "1px solid #fbb", fontSize: 12 }}><strong>Error:</strong> {apiError}</div>}
       </aside>
 
-      {/* Modals */}
+      {/* ===== MODALS ===== */}
+
       {showSettings && (
         <Modal title="Inference Settings" onClose={() => setShowSettings(false)}>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -639,6 +784,108 @@ export default function App() {
                 <div style={{ marginTop: 4 }}>{f.message}</div>
               </div>
             ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* Benchmark Progress Modal */}
+      {showBenchmarkModal && activeBenchmarkStatus && (
+        <Modal title={`Qualifying ${activeBenchmarkStatus.model_id}`} onClose={() => setShowBenchmarkModal(false)}>
+          <div style={{ padding: "20px 0" }}>
+            <div style={{ fontSize: 13, color: "#555", marginBottom: 16, minHeight: 40 }}>
+              {activeBenchmarkStatus.progress || "Starting benchmark..."}
+            </div>
+            <div style={{ background: "#eee", height: 8, borderRadius: 4, overflow: "hidden" }}>
+              <div style={{
+                height: "100%",
+                width: "100%",
+                background: "linear-gradient(90deg, #036 0%, #036 40%, #4a90e2 50%, #036 60%, #036 100%)",
+                backgroundSize: "200% 100%",
+                animation: "benchmark-shimmer 2s linear infinite",
+              }} />
+            </div>
+            <style>{`
+              @keyframes benchmark-shimmer {
+                0% { background-position: 100% 0; }
+                100% { background-position: -100% 0; }
+              }
+            `}</style>
+            <div style={{ marginTop: 16, fontSize: 11, color: "#888" }}>
+              This typically takes 10-60 seconds. The model will be briefly stopped and restarted for a cold-load measurement.
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Benchmark Result Modal */}
+      {showResultModal && (
+        <Modal
+          title={`Qualification Report: ${showResultModal.model_id}`}
+          onClose={() => setShowResultModal(null)}
+        >
+          <div style={{ fontSize: 13 }}>
+            <div style={{
+              textAlign: "center", padding: 20, marginBottom: 20,
+              background: showResultModal.verdict === "PASS" ? "#e8f5e9" : showResultModal.verdict === "WARN" ? "#fff8e1" : "#ffebee",
+              borderRadius: 8, border: `2px solid ${verdictColor(showResultModal.verdict)}`,
+            }}>
+              <div style={{ fontSize: 32, fontWeight: "bold", color: verdictColor(showResultModal.verdict) }}>
+                {showResultModal.verdict}
+              </div>
+              <div style={{ fontSize: 11, color: "#666", marginTop: 4 }}>
+                Qualified on {new Date(showResultModal.timestamp * 1000).toLocaleString()}
+              </div>
+            </div>
+
+            <h4 style={{ marginTop: 0, marginBottom: 8 }}>Metrics</h4>
+            <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 16 }}>
+              <tbody>
+                {Object.entries(showResultModal.details.metrics).map(([key, m]) => (
+                  <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
+                    <td style={{ padding: "6px 0", textTransform: "capitalize" }}>
+                      {key.replace(/_/g, " ")}
+                    </td>
+                    <td style={{ padding: "6px 0", fontFamily: "monospace" }}>
+                      {typeof m.value === "number" ? m.value.toFixed(2) : m.value}
+                      {key === "gen_speed" && " tok/s"}
+                      {key === "ttft" && " s"}
+                      {key === "load_time" && " s"}
+                    </td>
+                    <td style={{ padding: "6px 0", textAlign: "right" }}>
+                      <span style={{
+                        fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3,
+                        background: verdictColor(m.verdict), color: "#fff",
+                      }}>{m.verdict}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <h4 style={{ marginBottom: 8 }}>Hardware</h4>
+            <div style={{ fontSize: 12, color: "#555", marginBottom: 16 }}>
+              <div>Peak RAM: <b>{showResultModal.peak_ram_mb?.toFixed(1) ?? "?"} MB</b></div>
+              <div>Stability: <b>{showResultModal.stability}</b></div>
+            </div>
+
+            <h4 style={{ marginBottom: 8 }}>Reproducibility</h4>
+            <div style={{ fontSize: 11, color: "#666" }}>
+              <div style={{ marginBottom: 4 }}>SHA-256: <code style={{ wordBreak: "break-all" }}>{showResultModal.sha256 || "not available"}</code></div>
+              <div>Prompt: <i>{showResultModal.details.prompt}</i></div>
+              <div>Context: {showResultModal.details.ctx} tokens · Max tokens: {showResultModal.details.max_tokens}</div>
+            </div>
+
+            <div style={{ marginTop: 20, display: "flex", gap: 8 }}>
+              <button
+                onClick={() => { setShowResultModal(null); handleQualify(showResultModal.model_id); }}
+                disabled={!!activeBenchmarkTaskId}
+                style={{ ...btnStyle, padding: "8px 16px", background: "#eef", borderColor: "#ccf" }}
+              >Re-run Benchmark</button>
+              <button
+                onClick={() => setShowResultModal(null)}
+                style={{ ...btnStyle, padding: "8px 16px" }}
+              >Close</button>
+            </div>
           </div>
         </Modal>
       )}

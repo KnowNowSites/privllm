@@ -7,6 +7,8 @@ import type {
   AuditReport,
   ConversationInfo,
   ConversationDetail,
+  BenchmarkTask,
+  BenchmarkResult,
 } from "./types";
 
 const BASE = "http://127.0.0.1:8079";
@@ -70,6 +72,39 @@ export class SupervisorApi {
   deleteModel(modelId: string) {
     return this.req<{ status: string }>(
       `/admin/models/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  // --- LIQE Benchmarks ---
+  runBenchmark(modelId: string) {
+    return this.req<BenchmarkTask>(
+      `/admin/benchmarks/run?model_id=${encodeURIComponent(modelId)}`,
+      { method: "POST" }
+    );
+  }
+
+  getBenchmarkStatus(taskId: string) {
+    return this.req<BenchmarkTask>(
+      `/admin/benchmarks/status/${encodeURIComponent(taskId)}`
+    );
+  }
+
+  getBenchmarkResult(modelId: string) {
+    return this.req<BenchmarkResult>(
+      `/admin/benchmarks/results/${encodeURIComponent(modelId)}`
+    );
+  }
+
+  getLeaderboard() {
+    return this.req<{ leaderboard: BenchmarkResult[] }>(
+      "/admin/benchmarks/leaderboard"
+    );
+  }
+
+  deleteBenchmarkResult(modelId: string) {
+    return this.req<{ deleted: number; model_id: string }>(
+      `/admin/benchmarks/results/${encodeURIComponent(modelId)}`,
       { method: "DELETE" }
     );
   }
