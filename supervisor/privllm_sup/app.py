@@ -617,6 +617,29 @@ def start_benchmark(model_id: str) -> dict:
     task = bench_orch.start_run(model_id)
     return task
 
+@app.post("/admin/benchmarks/run-quality", dependencies=[Depends(require_key)])
+def start_quality_benchmark(
+    model_id: str,
+    include_coding: bool = True,
+    include_reasoning: bool = True,
+) -> dict:
+    if manager.get_model(model_id) is None:
+        raise HTTPException(404, f"Model not found: {model_id}")
+    task = bench_orch.start_quality_run(
+        model_id,
+        include_coding=include_coding,
+        include_reasoning=include_reasoning,
+    )
+    return task
+
+
+@app.get("/admin/benchmarks/quality/{model_id}", dependencies=[Depends(require_key)])
+def get_quality_result(model_id: str) -> dict:
+    result = bench_store.get_latest_quality(model_id)
+    if result is None:
+        raise HTTPException(404, f"No quality benchmark found for model: {model_id}")
+    return result
+
 
 @app.get("/admin/benchmarks/status/{task_id}", dependencies=[Depends(require_key)])
 def get_benchmark_status(task_id: str) -> dict:

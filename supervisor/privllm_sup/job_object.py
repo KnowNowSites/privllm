@@ -17,6 +17,7 @@ from typing import Optional
 # --- Win32 constants ---
 
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
+JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 
 JobObjectExtendedLimitInformation = 9
@@ -117,10 +118,16 @@ class JobObject:
         # ... later, job.terminate() or job.close() kills every member.
     """
 
-    def __init__(self, max_processes: int = 1, kill_on_close: bool = True) -> None:
+    def __init__(
+        self,
+        max_processes: int = 1,
+        kill_on_close: bool = True,
+        process_memory_mb: Optional[int] = None,
+    ) -> None:
         self._handle: Optional[wintypes.HANDLE] = None
         self._max_processes = max_processes
         self._kill_on_close = kill_on_close
+        self._process_memory_mb = process_memory_mb
         self._create()
 
     def _create(self) -> None:
@@ -138,6 +145,11 @@ class JobObject:
             flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS
         if self._kill_on_close:
             flags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if self._process_memory_mb is not None and self._process_memory_mb > 0:
+            # Per-process memory cap. Trips with ERROR_NOT_ENOUGH_QUOTA
+            # when the process exceeds this.
+            info.ProcessMemoryLimit = self._process_memory_mb * 1024 * 1024
+            flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY
         info.BasicLimitInformation.LimitFlags = flags
 
         ok = _kernel32.SetInformationJobObject(

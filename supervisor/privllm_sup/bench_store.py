@@ -37,6 +37,20 @@ class BenchmarkStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_bench_model
                     ON benchmarks(model_id, timestamp DESC);
+
+                CREATE TABLE IF NOT EXISTS quality_benchmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    model_id TEXT NOT NULL,
+                    sha256 TEXT,
+                    timestamp REAL NOT NULL,
+                    coding_score REAL,
+                    reasoning_score REAL,
+                    overall_score REAL,
+                    details TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_quality_bench_model
+                    ON quality_benchmarks(model_id, timestamp DESC);
+
             """)
 
     def save_result(self, result: dict) -> int:
@@ -112,3 +126,44 @@ class BenchmarkStore:
                 "DELETE FROM benchmarks WHERE model_id = ?", (model_id,)
             )
             return cur.rowcount
+
+    def save_quality_result(self, result: dict) -> int:
+        import json
+        with self._conn() as conn:
+            cur = conn.execute(
+                """INSERT INTO quality_benchmarks
+                   (model_id, sha256, timestamp, coding_score, reasoning_score,
+                    overall_score, details)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    result["model_id"],
+                    result.get("sha256"),
+                    result.get("timestamp", time.time()),
+                    result["coding"]["score"] if result.get("coding") else None,
+                    result["reasoning"]["score"] if result.get("reasoning") else None,
+                    result.get("overall_score"),
+                    json.dumps({
+                        "coding": result.get("coding"),
+                        "reasoning": result.get("reasoning"),
+                    }),
+                ),
+            )
+            return cur.lastrowid
+
+    def get_latest_quality(self, model_id: str) -> Optional[dict]:
+        import json
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM quality_benchmarks WHERE model_id = ? "
+                "ORDER BY timestamp DESC LIMIT 1",
+                (model_id,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if d.get("details"):
+                try:
+                    d["details"] = json.loads(d["details"])
+                except Exception:
+                    pass
+            return d
