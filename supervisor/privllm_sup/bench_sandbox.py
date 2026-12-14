@@ -54,37 +54,57 @@ _b.__import__ = _gi
 '''
 
 def _is_sandbox_available() -> bool:
-    """Return True only if we can spawn a real Python interpreter.
+    """Return True if we have a usable standalone Python interpreter.
 
-    In PyInstaller-packaged builds (sys.frozen=True), there is no separate
-    python.exe — the interpreter is inside the .exe itself. The sandbox
-    cannot work in that context. This is expected and handled gracefully
-    by the caller. v0.4.1 will bundle a sandbox-python.exe to fix it.
+    In packaged builds, this is only True after the bundled sandbox-python
+    has been copied to PRIVLLM_HOME/sandbox-python/ by the Rust setup code.
+    In dev mode, it's always True (venv Python is available).
     """
+    # Packaged build: check for bundled sandbox-python
     if getattr(sys, "frozen", False):
+        import os as _os
+        privllm_home = _os.environ.get("PRIVLLM_HOME")
+        if privllm_home:
+            bundled = Path(privllm_home) / "sandbox-python" / "python.exe"
+            if bundled.exists():
+                return True
         return False
+
+    # Dev mode: venv Python is available
     return True
 
 def _get_python_exe() -> str:
-    """Return a Python interpreter path that actually works when spawned.
+    """Return a Python interpreter path that can be spawned in the sandbox.
 
-    Under Job Object limits, venv 'python.exe' shims can't spawn the real
-    Python binary they delegate to. We bypass the shim by using
-    sys._base_executable (the real Python) when available.
+    Lookup order:
+      1. Bundled sandbox-python in PRIVLLM_HOME/sandbox-python/python.exe
+         (exists in packaged builds after first launch)
+      2. sys._base_executable — the real Python when running in a venv
+         (exists in dev mode)
+      3. sys.executable — final fallback
     """
-    # 1. The real underlying Python binary (bypasses venv shims)
+    import os as _os
+
+    # 1. Bundled sandbox-python (packaged builds)
+    privllm_home = _os.environ.get("PRIVLLM_HOME")
+    if privllm_home:
+        bundled = Path(privllm_home) / "sandbox-python" / "python.exe"
+        if bundled.exists():
+            return str(bundled)
+
+    # 2. Real Python under venv (dev mode)
     base = getattr(sys, "_base_executable", None)
     if base and Path(base).exists():
         return base
 
-    # 2. VIRTUAL_ENV's python (if venv is active but _base_executable absent)
-    venv = os.environ.get("VIRTUAL_ENV")
+    # 3. Venv's python.exe
+    venv = _os.environ.get("VIRTUAL_ENV")
     if venv:
         cand = Path(venv) / "Scripts" / "python.exe"
         if cand.exists():
             return str(cand)
 
-    # 3. Whatever sys.executable says
+    # 4. Whatever sys.executable says
     return sys.executable
 
 

@@ -24,29 +24,59 @@ fn ensure_runtime_layout(app: &tauri::App) -> Result<(), String> {
     std::fs::create_dir_all(rt.join("audit")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(rt.join("data")).map_err(|e| e.to_string())?;
 
-    // Skip copy if llama-server.exe already present
-    if bin.join("llama-server.exe").exists() {
-        return Ok(());
-    }
+    // Skip copying llama-server binaries if already present.
+    // NOTE: We do NOT return early here — sandbox-python may still be
+    // missing even if llama-server exists (e.g. after an upgrade that
+    // added sandbox-python support to an existing installation).
+    let need_llama_copy = !bin.join("llama-server.exe").exists();
+    let need_sandbox_copy = !rt.join("sandbox-python").join("python.exe").exists();
 
     // Locate bundled resources
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let src_bin = resource_dir.join("resources").join("bin");
-    if !src_bin.exists() {
-        return Err(format!(
-            "Bundled llama-server resources not found at {}. Build may be incomplete.",
-            src_bin.display()
-        ));
+    if need_llama_copy {
+        if !src_bin.exists() {
+            return Err(format!(
+                "Bundled llama-server resources not found at {}. Build may be incomplete.",
+                src_bin.display()
+            ));
+        }
+
+        let entries = std::fs::read_dir(&src_bin).map_err(|e| e.to_string())?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let dest = bin.join(path.file_name().unwrap());
+                std::fs::copy(&path, &dest)
+                    .map_err(|e| format!("Copy {} -> {}: {}", path.display(), dest.display(), e))?;
+            }
+        }
     }
 
-    // Copy every file from src_bin to runtime bin
-    let entries = std::fs::read_dir(&src_bin).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
-            let dest = bin.join(path.file_name().unwrap());
-            std::fs::copy(&path, &dest)
-                .map_err(|e| format!("Copy {} -> {}: {}", path.display(), dest.display(), e))?;
+    // Copy sandbox-python from bundled resources if missing.
+    // Independent of the llama-server check — this may be missing even if
+    // llama-server is already present (e.g. upgrade path).
+    if need_sandbox_copy {
+        let sandbox_dir = rt.join("sandbox-python");
+        let src_sandbox = resource_dir.join("resources").join("sandbox-python");
+        if src_sandbox.exists() {
+            println!("[setup] Copying sandbox-python to {:?}", sandbox_dir);
+            std::fs::create_dir_all(&sandbox_dir).map_err(|e| e.to_string())?;
+            if let Ok(entries) = std::fs::read_dir(&src_sandbox) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        let dest = sandbox_dir.join(path.file_name().unwrap());
+                        if let Err(e) = std::fs::copy(&path, &dest) {
+                            eprintln!("[setup] Failed to copy {:?}: {}", path, e);
+                        }
+                    }
+                }
+            }
+            println!("[setup] sandbox-python ready ({} files)",
+                     std::fs::read_dir(&sandbox_dir).map(|d| d.count()).unwrap_or(0));
+        } else {
+            println!("[setup] No bundled sandbox-python found at {:?}", src_sandbox);
         }
     }
 

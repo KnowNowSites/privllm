@@ -30,7 +30,8 @@
       "binaries/privllm-supervisor"
     ],
     "resources": [
-      "resources/bin/*"
+      "resources/bin/*",
+      "resources/sandbox-python/*"
     ],
     "icon": [
       "icons/32x32.png",
