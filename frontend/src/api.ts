@@ -9,6 +9,7 @@ import type {
   ConversationDetail,
   BenchmarkTask,
   BenchmarkResult,
+  QualityResult,
 } from "./types";
 
 const BASE = "http://127.0.0.1:8079";
@@ -152,6 +153,31 @@ export class SupervisorApi {
   appendMessage(convId: string, role: string, content: string) {
     const params = new URLSearchParams({ role, content });
     return this.req<{ id: number }>(`/admin/conversations/${convId}/messages?${params.toString()}`, { method: "POST" });
+  }
+
+  // --- Quality Benchmarks ---
+  runQualityBenchmark(modelId: string, includeCoding = true, includeReasoning = true) {
+    const params = new URLSearchParams({
+      model_id: modelId,
+      include_coding: String(includeCoding),
+      include_reasoning: String(includeReasoning),
+    });
+    return this.req<BenchmarkTask>(
+      `/admin/benchmarks/run-quality?${params.toString()}`,
+      { method: "POST" }
+    );
+  }
+
+  getQualityResult(modelId: string) {
+    return this.req<QualityResult>(
+      `/admin/benchmarks/quality/${encodeURIComponent(modelId)}`
+    );
+  }
+
+  getQualityLeaderboard() {
+    return this.req<{ leaderboard: QualityResult[] }>(
+      "/admin/benchmarks/quality-leaderboard"
+    );
   }
 
   async *streamChat(

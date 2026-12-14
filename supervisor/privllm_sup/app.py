@@ -640,6 +640,10 @@ def get_quality_result(model_id: str) -> dict:
         raise HTTPException(404, f"No quality benchmark found for model: {model_id}")
     return result
 
+@app.get("/admin/benchmarks/quality-leaderboard", dependencies=[Depends(require_key)])
+def get_quality_leaderboard() -> dict:
+    return {"leaderboard": bench_store.get_quality_leaderboard()}
+
 
 @app.get("/admin/benchmarks/status/{task_id}", dependencies=[Depends(require_key)])
 def get_benchmark_status(task_id: str) -> dict:

@@ -139,3 +139,35 @@ export interface BenchmarkTask {
   result: BenchmarkResult | null;
   error: string | null;
 }
+
+export interface QualityProblemResult {
+  task_id?: string;      // for coding
+  index?: number;        // for reasoning
+  passed?: boolean;      // coding
+  correct?: boolean;     // reasoning
+  expected?: string;     // reasoning
+  got?: string | null;   // reasoning
+  error?: string;        // coding failures
+}
+
+export interface QualitySectionResult {
+  passed?: number;       // coding
+  correct?: number;      // reasoning
+  total: number;
+  score: number;         // 0.0 - 1.0
+  problems: QualityProblemResult[];
+}
+
+export interface QualityResult {
+  id?: number;
+  model_id: string;
+  sha256: string | null;
+  timestamp: number;
+  coding_score: number | null;
+  reasoning_score: number | null;
+  overall_score: number | null;
+  details: {
+    coding: QualitySectionResult | null;
+    reasoning: QualitySectionResult | null;
+  };
+}

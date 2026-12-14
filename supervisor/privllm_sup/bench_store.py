@@ -120,6 +120,30 @@ class BenchmarkStore:
                 out.append(d)
             return out
 
+    def get_quality_leaderboard(self) -> list[dict]:
+        import json
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT q.* FROM quality_benchmarks q
+                INNER JOIN (
+                    SELECT model_id, MAX(timestamp) AS maxts
+                    FROM quality_benchmarks
+                    GROUP BY model_id
+                ) latest ON q.model_id = latest.model_id
+                            AND q.timestamp = latest.maxts
+                ORDER BY q.overall_score DESC
+            """).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                if d.get("details"):
+                    try:
+                        d["details"] = json.loads(d["details"])
+                    except Exception:
+                        pass
+                out.append(d)
+            return out
+
     def delete_for_model(self, model_id: str) -> int:
         with self._conn() as conn:
             cur = conn.execute(

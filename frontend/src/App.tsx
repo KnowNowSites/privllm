@@ -11,6 +11,7 @@ import type {
   HealthInfo,
   InferenceSettings,
   ModelInfo,
+  QualityResult,
   ServerInfo,
 } from "./types";
 import { Modal } from "./Modal";
@@ -25,6 +26,13 @@ function verdictColor(v: string | undefined): string {
   if (v === "WARN") return "#c70";
   if (v === "FAIL") return "#c00";
   return "#888";
+}
+
+function scoreColor(score: number | null | undefined): string {
+  if (score === null || score === undefined) return "#888";
+  if (score >= 0.8) return "#0a7";
+  if (score >= 0.5) return "#c70";
+  return "#c00";
 }
 
 function relativeTime(ts: number): string {
@@ -48,14 +56,11 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [telemetry, setTelemetry] = useState<any[]>([]);
 
-  // Sidebar
   const [sidebarTab, setSidebarTab] = useState<"chats" | "models" | "benchmarks">("chats");
 
-  // Conversations
   const [conversations, setConversations] = useState<ConversationInfo[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
 
-  // Settings & Modals
   const [settings, setSettings] = useState<InferenceSettings>(() => {
     const saved = localStorage.getItem("privllm_settings");
     if (saved) return JSON.parse(saved);
@@ -67,14 +72,12 @@ export default function App() {
   const [downloadUrl, setDownloadUrl] = useState("");
   const [downloadName, setDownloadName] = useState("");
 
-  // HF Search
   const [hfQuery, setHfQuery] = useState("");
   const [hfResults, setHfResults] = useState<{ id: string; downloads: number; likes: number }[]>([]);
   const [hfLoading, setHfLoading] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [repoFiles, setRepoFiles] = useState<{ filename: string; size: number }[]>([]);
 
-  // Chat
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -93,7 +96,9 @@ export default function App() {
   const [activeBenchmarkStatus, setActiveBenchmarkStatus] = useState<BenchmarkTask | null>(null);
   const [showBenchmarkModal, setShowBenchmarkModal] = useState(false);
   const [showResultModal, setShowResultModal] = useState<BenchmarkResult | null>(null);
+  const [showQualityResultModal, setShowQualityResultModal] = useState<QualityResult | null>(null);
   const [leaderboard, setLeaderboard] = useState<BenchmarkResult[]>([]);
+  const [qualityLeaderboard, setQualityLeaderboard] = useState<QualityResult[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
 
   // ---------- Persistence ----------
@@ -134,7 +139,6 @@ export default function App() {
 
   // ---------- Polling ----------
 
-  // Downloads
   useEffect(() => {
     if (!api) return;
     let timer: any;
@@ -157,7 +161,6 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [api]);
 
-  // Telemetry
   useEffect(() => {
     if (!api) return;
     const interval = setInterval(async () => {
@@ -169,7 +172,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [api]);
 
-  // Benchmark status polling
+  // Benchmark status polling (works for both perf and quality tasks)
   useEffect(() => {
     if (!api || !activeBenchmarkTaskId) return;
     let cancelled = false;
@@ -183,16 +186,39 @@ export default function App() {
           setActiveBenchmarkTaskId(null);
           setShowBenchmarkModal(false);
           if (status.result) {
-            setShowResultModal(status.result);
+            // Detect task kind from the result shape
+            const result = status.result as any;
+            if (result.coding !== undefined || result.reasoning !== undefined) {
+              // Quality result from the orchestrator (flat shape)
+              // Normalize to the QualityResult shape (details wrapper)
+              const normalized: QualityResult = {
+                model_id: result.model_id,
+                sha256: result.sha256 ?? null,
+                timestamp: result.timestamp,
+                coding_score: result.coding?.score ?? null,
+                reasoning_score: result.reasoning?.score ?? null,
+                overall_score: result.overall_score,
+                details: {
+                  coding: result.coding,
+                  reasoning: result.reasoning,
+                },
+              };
+              setShowQualityResultModal(normalized);
+              loadLeaderboard(api);
+            } else {
+              // Perf result
+              setShowResultModal(result as BenchmarkResult);
+              loadLeaderboard(api);
+            }
           }
-          loadLeaderboard(api);
         } else if (status.status === "error") {
           setActiveBenchmarkTaskId(null);
           setShowBenchmarkModal(false);
           setApiError(`Benchmark failed: ${status.error || "unknown error"}`);
         }
-      } catch {
-        // Transient error — keep polling
+      } catch (e) {
+        // If the status endpoint errors repeatedly, surface it
+        console.error("Benchmark poll failed:", e);
       }
     }, 1500);
     return () => {
@@ -201,19 +227,29 @@ export default function App() {
     };
   }, [api, activeBenchmarkTaskId]);
 
-  // Load leaderboard when the Benchmarks tab is selected
+  // Safety: if a benchmark has been "running" for >12 minutes, surface a warning
+  useEffect(() => {
+    if (!activeBenchmarkTaskId || !activeBenchmarkStatus) return;
+    const timer = setTimeout(() => {
+      if (activeBenchmarkTaskId === activeBenchmarkStatus.task_id) {
+        setApiError(
+          "Benchmark has been running for over 12 minutes. Check the sidecar terminal for errors."
+        );
+      }
+    }, 12 * 60 * 1000);
+    return () => clearTimeout(timer);
+  }, [activeBenchmarkTaskId, activeBenchmarkStatus?.task_id]);
+
   useEffect(() => {
     if (sidebarTab === "benchmarks" && api) {
       loadLeaderboard(api);
     }
   }, [sidebarTab, api]);
 
-  // Auto-scroll chat
   useEffect(() => {
     scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight);
   }, [messages, pending]);
 
-  // Auto-resize textarea
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
@@ -248,8 +284,12 @@ export default function App() {
     if (!a) return;
     try {
       setLeaderboardLoading(true);
-      const res = await a.getLeaderboard();
-      setLeaderboard(res.leaderboard);
+      const [perf, qual] = await Promise.all([
+        a.getLeaderboard(),
+        a.getQualityLeaderboard(),
+      ]);
+      setLeaderboard(perf.leaderboard);
+      setQualityLeaderboard(qual.leaderboard);
     } catch {
       // ignore
     } finally {
@@ -267,9 +307,7 @@ export default function App() {
       setMessages([]);
       await loadConversations();
       setSidebarTab("chats");
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleSelectChat(convId: string) {
@@ -279,9 +317,7 @@ export default function App() {
       setActiveConversationId(detail.id);
       setMessages(detail.messages.map(m => ({ role: m.role, content: m.content })));
       if (detail.model_id) setActiveModel(detail.model_id);
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleDeleteChat(convId: string, e: React.MouseEvent) {
@@ -295,9 +331,7 @@ export default function App() {
         setMessages([]);
       }
       await loadConversations();
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   // ---------- Models ----------
@@ -313,9 +347,7 @@ export default function App() {
       }
       await refresh();
       setSidebarTab("chats");
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleStop() {
@@ -323,9 +355,7 @@ export default function App() {
     try {
       await api.stopAll();
       await refresh();
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleDelete(modelId: string) {
@@ -335,9 +365,7 @@ export default function App() {
       await api.deleteModel(modelId);
       if (activeModel === modelId) setActiveModel(null);
       await refresh();
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleShowAudit(modelId: string) {
@@ -345,34 +373,38 @@ export default function App() {
     try {
       const report = await api.getAudit(modelId);
       setAuditReport(report);
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   // ---------- Benchmarks ----------
 
-  async function handleQualify(modelId: string) {
+  async function handleQualifyPerf(modelId: string) {
     if (!api || activeBenchmarkTaskId) return;
     try {
       const task = await api.runBenchmark(modelId);
       setActiveBenchmarkStatus(task);
       setActiveBenchmarkTaskId(task.task_id);
       setShowBenchmarkModal(true);
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
+  }
+
+  async function handleQualifyQuality(modelId: string) {
+    if (!api || activeBenchmarkTaskId) return;
+    try {
+      const task = await api.runQualityBenchmark(modelId, true, true);
+      setActiveBenchmarkStatus(task);
+      setActiveBenchmarkTaskId(task.task_id);
+      setShowBenchmarkModal(true);
+    } catch (e) { setApiError(String(e)); }
   }
 
   async function handleDeleteBenchmark(modelId: string) {
     if (!api) return;
-    if (!confirm(`Clear benchmark result for ${modelId}?`)) return;
+    if (!confirm(`Clear performance benchmark for ${modelId}?`)) return;
     try {
       await api.deleteBenchmarkResult(modelId);
       await loadLeaderboard();
-    } catch (e) {
-      setApiError(String(e));
-    }
+    } catch (e) { setApiError(String(e)); }
   }
 
   // ---------- Downloads ----------
@@ -433,7 +465,6 @@ export default function App() {
       await api.appendMessage(convId, "user", input);
       await loadConversations();
     } catch {}
-
     const controller = new AbortController();
     abortControllerRef.current = controller;
     let acc = "";
@@ -467,6 +498,19 @@ export default function App() {
     if (abortControllerRef.current) abortControllerRef.current.abort();
   }
 
+  // ---------- Derived: merged leaderboard ----------
+
+  const mergedLeaderboard = (() => {
+    const byModel = new Map<string, { perf?: BenchmarkResult; quality?: QualityResult }>();
+    for (const p of leaderboard) {
+      byModel.set(p.model_id, { ...(byModel.get(p.model_id) || {}), perf: p });
+    }
+    for (const q of qualityLeaderboard) {
+      byModel.set(q.model_id, { ...(byModel.get(q.model_id) || {}), quality: q });
+    }
+    return Array.from(byModel.entries()).map(([model_id, v]) => ({ model_id, ...v }));
+  })();
+
   // ---------- Render ----------
 
   if (bootError) return <div style={{ padding: 24, fontFamily: "system-ui" }}><h2>Cannot start PrivLLM</h2><pre style={{ color: "red" }}>{bootError}</pre></div>;
@@ -477,54 +521,29 @@ export default function App() {
       {/* Left: Sidebar */}
       <aside style={{ borderRight: "1px solid #ddd", display: "flex", flexDirection: "column", background: "#fcfcfc" }}>
         <div style={{ display: "flex", borderBottom: "1px solid #ddd" }}>
-          <button
-            onClick={() => setSidebarTab("chats")}
-            style={{ flex: 1, padding: 10, background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
-          >Chats</button>
-          <button
-            onClick={() => setSidebarTab("models")}
-            style={{ flex: 1, padding: 10, background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
-          >Models</button>
-          <button
-            onClick={() => setSidebarTab("benchmarks")}
-            style={{ flex: 1, padding: 10, background: sidebarTab === "benchmarks" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "benchmarks" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}
-          >Benchmarks</button>
+          <button onClick={() => setSidebarTab("chats")} style={{ flex: 1, padding: 10, background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Chats</button>
+          <button onClick={() => setSidebarTab("models")} style={{ flex: 1, padding: 10, background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Models</button>
+          <button onClick={() => setSidebarTab("benchmarks")} style={{ flex: 1, padding: 10, background: sidebarTab === "benchmarks" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "benchmarks" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Benchmarks</button>
         </div>
 
         <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
-          {/* === CHATS TAB === */}
+          {/* === CHATS === */}
           {sidebarTab === "chats" && (
             <>
-              <button onClick={handleNewChat} style={{ ...btnStyle, width: "100%", padding: 8, marginBottom: 12, background: "#eef", borderColor: "#ccf" }}>
-                + New Chat
-              </button>
+              <button onClick={handleNewChat} style={{ ...btnStyle, width: "100%", padding: 8, marginBottom: 12, background: "#eef", borderColor: "#ccf" }}>+ New Chat</button>
               {conversations.map((c) => (
-                <div
-                  key={c.id}
-                  onClick={() => handleSelectChat(c.id)}
-                  style={{
-                    padding: "8px 4px", borderBottom: "1px solid #eee", cursor: "pointer",
-                    background: activeConversationId === c.id ? "#e6f0ff" : "transparent",
-                    display: "flex", justifyContent: "space-between", alignItems: "center"
-                  }}
-                >
+                <div key={c.id} onClick={() => handleSelectChat(c.id)} style={{ padding: "8px 4px", borderBottom: "1px solid #eee", cursor: "pointer", background: activeConversationId === c.id ? "#e6f0ff" : "transparent", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <div style={{ flex: 1, overflow: "hidden" }}>
-                    <div style={{ fontSize: 13, fontWeight: activeConversationId === c.id ? "bold" : "normal", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
-                      {c.title}
-                    </div>
+                    <div style={{ fontSize: 13, fontWeight: activeConversationId === c.id ? "bold" : "normal", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>{c.title}</div>
                     <div style={{ fontSize: 11, color: "#888" }}>{c.message_count} msgs</div>
                   </div>
-                  <button
-                    onClick={(e) => handleDeleteChat(c.id, e)}
-                    style={{ background: "none", border: "none", cursor: "pointer", color: "#c00", padding: "0 4px", fontSize: 16 }}
-                    title="Delete"
-                  >×</button>
+                  <button onClick={(e) => handleDeleteChat(c.id, e)} style={{ background: "none", border: "none", cursor: "pointer", color: "#c00", padding: "0 4px", fontSize: 16 }} title="Delete">×</button>
                 </div>
               ))}
             </>
           )}
 
-          {/* === MODELS TAB === */}
+          {/* === MODELS === */}
           {sidebarTab === "models" && (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -536,18 +555,12 @@ export default function App() {
                   <div style={{ fontWeight: 600, fontSize: 13, wordBreak: "break-all" }}>{m.id}</div>
                   <div style={{ fontSize: 11, color: "#555", marginTop: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span>{(m.size_bytes / 1e9).toFixed(2)} GB</span>
-                    <span onClick={() => m.audit_status !== "un_audited" && handleShowAudit(m.id)} style={{ cursor: m.audit_status !== "un_audited" ? "pointer" : "default", textDecoration: "underline", color: m.audit_status === "pass" ? "#0a7" : m.audit_status === "warn" ? "#c70" : "#c00" }} title="Click for audit details">
-                      {m.audit_status}
-                    </span>
+                    <span onClick={() => m.audit_status !== "un_audited" && handleShowAudit(m.id)} style={{ cursor: m.audit_status !== "un_audited" ? "pointer" : "default", textDecoration: "underline", color: m.audit_status === "pass" ? "#0a7" : m.audit_status === "warn" ? "#c70" : "#c00" }} title="Click for audit details">{m.audit_status}</span>
                   </div>
                   <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
                     <button onClick={() => handleStart(m.id)} disabled={m.audit_status === "fail"} style={btnStyle}>Start</button>
-                    <button
-                      onClick={() => handleQualify(m.id)}
-                      disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId}
-                      style={{ ...btnStyle, background: "#f0f4ff", borderColor: "#ccf" }}
-                      title="Run performance benchmark"
-                    >Qualify</button>
+                    <button onClick={() => handleQualifyPerf(m.id)} disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId} style={{ ...btnStyle, background: "#f0f4ff", borderColor: "#ccf" }} title="Performance benchmark: load time, TTFT, tok/s, RAM">Qualify</button>
+                    <button onClick={() => handleQualifyQuality(m.id)} disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId} style={{ ...btnStyle, background: "#f0fff0", borderColor: "#8c8" }} title="Quality benchmark: HumanEval coding + GSM8K reasoning">Test Quality</button>
                     <button onClick={() => handleDelete(m.id)} style={{ ...btnStyle, color: "#c00" }}>Delete</button>
                   </div>
                 </div>
@@ -555,50 +568,68 @@ export default function App() {
             </>
           )}
 
-          {/* === BENCHMARKS TAB === */}
+          {/* === BENCHMARKS === */}
           {sidebarTab === "benchmarks" && (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                 <h2 style={{ margin: 0, fontSize: 16 }}>Leaderboard</h2>
-                <button onClick={() => loadLeaderboard()} disabled={leaderboardLoading} style={btnStyle}>
-                  {leaderboardLoading ? "…" : "Refresh"}
-                </button>
+                <button onClick={() => loadLeaderboard()} disabled={leaderboardLoading} style={btnStyle}>{leaderboardLoading ? "…" : "Refresh"}</button>
               </div>
-              {leaderboard.length === 0 && !leaderboardLoading && (
+              {mergedLeaderboard.length === 0 && !leaderboardLoading && (
                 <div style={{ fontSize: 12, color: "#888", padding: 12, background: "#f5f5f5", borderRadius: 4 }}>
-                  No benchmarks yet. Go to the <b>Models</b> tab and click <b>Qualify</b> on a model to run the first one.
+                  No benchmarks yet. Go to the <b>Models</b> tab and click <b>Qualify</b> (performance) or <b>Test Quality</b> (coding + reasoning).
                 </div>
               )}
-              {leaderboard.map((b) => (
-                <div
-                  key={b.model_id}
-                  style={{ padding: "8px 0", borderBottom: "1px solid #eee", cursor: "pointer" }}
-                  onClick={() => setShowResultModal(b)}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                    <div style={{ fontWeight: 600, fontSize: 12, wordBreak: "break-all", flex: 1 }}>
-                      {b.model_id}
+              {mergedLeaderboard.map(({ model_id, perf, quality }) => (
+                <div key={model_id} style={{ padding: "10px 0", borderBottom: "1px solid #eee" }}>
+                  <div style={{ fontWeight: 600, fontSize: 12, wordBreak: "break-all", marginBottom: 6 }}>{model_id}</div>
+
+                  {/* Performance row */}
+                  {perf ? (
+                    <div
+                      onClick={() => setShowResultModal(perf)}
+                      style={{ cursor: "pointer", padding: "6px 8px", background: "#f5f9ff", borderRadius: 4, marginBottom: 4, fontSize: 11 }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span style={{ fontWeight: "bold", color: "#036" }}>Performance</span>
+                        <span style={{ fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3, background: verdictColor(perf.verdict), color: "#fff" }}>{perf.verdict}</span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#555", marginTop: 4 }}>
+                        <span>{perf.gen_speed_tps?.toFixed(1) ?? "?"} tok/s</span>
+                        <span>{perf.peak_ram_mb ? `${(perf.peak_ram_mb / 1024).toFixed(1)} GB` : "?"}</span>
+                        <span style={{ color: "#888" }}>{relativeTime(perf.timestamp)}</span>
+                      </div>
                     </div>
-                    <span style={{
-                      fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3,
-                      background: verdictColor(b.verdict), color: "#fff"
-                    }}>{b.verdict}</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: "#555", marginTop: 4, display: "flex", justifyContent: "space-between" }}>
-                    <span>{b.gen_speed_tps?.toFixed(1) ?? "?"} tok/s</span>
-                    <span>{b.peak_ram_mb ? `${(b.peak_ram_mb / 1024).toFixed(1)} GB` : "?"}</span>
-                    <span style={{ color: "#888" }}>{relativeTime(b.timestamp)}</span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleQualify(b.model_id); }}
-                      disabled={!!activeBenchmarkTaskId}
-                      style={{ ...btnStyle, fontSize: 10, padding: "2px 6px" }}
-                    >Re-run</button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleDeleteBenchmark(b.model_id); }}
-                      style={{ ...btnStyle, fontSize: 10, padding: "2px 6px", color: "#c00" }}
-                    >Clear</button>
+                  ) : (
+                    <div style={{ fontSize: 10, color: "#aaa", padding: "4px 8px", marginBottom: 4 }}>Performance: not run</div>
+                  )}
+
+                  {/* Quality row */}
+                  {quality && quality.overall_score !== null ? (
+                    <div
+                      onClick={() => setShowQualityResultModal(quality)}
+                      style={{ cursor: "pointer", padding: "6px 8px", background: "#f5fff5", borderRadius: 4, fontSize: 11 }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span style={{ fontWeight: "bold", color: "#0a7" }}>Quality</span>
+                        <span style={{ fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3, background: scoreColor(quality.overall_score), color: "#fff" }}>
+                          {((quality.overall_score ?? 0) * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#555", marginTop: 4 }}>
+                        <span>Coding: {quality.coding_score !== null ? `${(quality.coding_score * 100).toFixed(0)}%` : "n/a"}</span>
+                        <span>Reasoning: {quality.reasoning_score !== null ? `${(quality.reasoning_score * 100).toFixed(0)}%` : "n/a"}</span>
+                        <span style={{ color: "#888" }}>{relativeTime(quality.timestamp)}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 10, color: "#aaa", padding: "4px 8px" }}>Quality: not run</div>
+                  )}
+
+                  <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                    <button onClick={() => handleQualifyPerf(model_id)} disabled={!!activeBenchmarkTaskId} style={{ ...btnStyle, fontSize: 10, padding: "2px 6px" }}>Re-run Perf</button>
+                    <button onClick={() => handleQualifyQuality(model_id)} disabled={!!activeBenchmarkTaskId} style={{ ...btnStyle, fontSize: 10, padding: "2px 6px" }}>Re-run Quality</button>
+                    {perf && <button onClick={() => handleDeleteBenchmark(model_id)} style={{ ...btnStyle, fontSize: 10, padding: "2px 6px", color: "#c00" }}>Clear Perf</button>}
                   </div>
                 </div>
               ))}
@@ -659,13 +690,11 @@ export default function App() {
             onClick={streaming ? handleStopGeneration : handleSend}
             disabled={!activeModel || (!streaming && !input.trim())}
             style={{ ...btnStyle, height: 40, padding: "0 20px", ...(streaming ? { background: "#c00", color: "#fff", borderColor: "#c00" } : {}) }}
-          >
-            {streaming ? "Stop" : "Send"}
-          </button>
+          >{streaming ? "Stop" : "Send"}</button>
         </div>
       </main>
 
-      {/* Right: Privacy Sensors */}
+      {/* Right: Sensors */}
       <aside style={{ borderLeft: "1px solid #ddd", padding: 12, background: "#fcfcfc", overflowY: "auto" }}>
         <h3 style={{ marginTop: 0, fontSize: 14, display: "flex", alignItems: "center", gap: 6 }}>
           <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: health?.containment.active ? "#0a7" : "#c00" }} />
@@ -685,9 +714,7 @@ export default function App() {
               <div><div style={{ color: "#666" }}>Disk Read</div><div style={{ fontFamily: "monospace" }}>{(t.disk_read_bytes / 1024 / 1024).toFixed(1)} MB</div></div>
               <div><div style={{ color: "#666" }}>Disk Write</div><div style={{ fontFamily: "monospace" }}>{(t.disk_write_bytes / 1024 / 1024).toFixed(1)} MB</div></div>
             </div>
-            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #eee", color: "#0a7", fontSize: 10, fontWeight: "bold" }}>
-              ● {t.loopback_count} Loopback Socket(s) — Secure
-            </div>
+            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #eee", color: "#0a7", fontSize: 10, fontWeight: "bold" }}>● {t.loopback_count} Loopback Socket(s) — Secure</div>
             <div style={{ marginTop: 4, color: "#888", fontSize: 9 }}>Kill switch: ARMED</div>
           </div>
         ))}
@@ -699,9 +726,7 @@ export default function App() {
               return (
                 <div key={d.id} style={{ fontSize: 12, marginBottom: 8 }}>
                   <div style={{ textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}>{d.filename}</div>
-                  <div style={{ background: "#eee", height: 6, borderRadius: 3, marginTop: 4, overflow: "hidden" }}>
-                    <div style={{ background: "#0a7", height: "100%", width: `${pct}%`, transition: "width 0.2s" }} />
-                  </div>
+                  <div style={{ background: "#eee", height: 6, borderRadius: 3, marginTop: 4, overflow: "hidden" }}><div style={{ background: "#0a7", height: "100%", width: `${pct}%`, transition: "width 0.2s" }} /></div>
                   <div style={{ color: "#666", fontSize: 10, textAlign: "right", marginTop: 2 }}>{pct}%</div>
                 </div>
               );
@@ -751,10 +776,7 @@ export default function App() {
                   {!hfLoading && repoFiles.length === 0 && <div style={{ fontSize: 12, color: "#c00" }}>No .gguf files found in this repo.</div>}
                   {repoFiles.map(f => (
                     <div key={f.filename} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid #eee" }}>
-                      <div style={{ fontSize: 12, wordBreak: "break-all" }}>
-                        {f.filename}
-                        <div style={{ color: "#888", fontSize: 10 }}>{(f.size / 1e9).toFixed(2)} GB</div>
-                      </div>
+                      <div style={{ fontSize: 12, wordBreak: "break-all" }}>{f.filename}<div style={{ color: "#888", fontSize: 10 }}>{(f.size / 1e9).toFixed(2)} GB</div></div>
                       <button onClick={() => handleDownloadHF(f.filename)} style={{ ...btnStyle, padding: "2px 8px", background: "#eef", borderColor: "#ccf" }}>Download</button>
                     </div>
                   ))}
@@ -788,63 +810,36 @@ export default function App() {
         </Modal>
       )}
 
-      {/* Benchmark Progress Modal */}
+      {/* Benchmark Progress Modal (works for perf and quality) */}
       {showBenchmarkModal && activeBenchmarkStatus && (
-        <Modal title={`Qualifying ${activeBenchmarkStatus.model_id}`} onClose={() => setShowBenchmarkModal(false)}>
+        <Modal title={`Benchmarking ${activeBenchmarkStatus.model_id}`} onClose={() => setShowBenchmarkModal(false)}>
           <div style={{ padding: "20px 0" }}>
-            <div style={{ fontSize: 13, color: "#555", marginBottom: 16, minHeight: 40 }}>
-              {activeBenchmarkStatus.progress || "Starting benchmark..."}
-            </div>
+            <div style={{ fontSize: 13, color: "#555", marginBottom: 16, minHeight: 40 }}>{activeBenchmarkStatus.progress || "Starting benchmark..."}</div>
             <div style={{ background: "#eee", height: 8, borderRadius: 4, overflow: "hidden" }}>
-              <div style={{
-                height: "100%",
-                width: "100%",
-                background: "linear-gradient(90deg, #036 0%, #036 40%, #4a90e2 50%, #036 60%, #036 100%)",
-                backgroundSize: "200% 100%",
-                animation: "benchmark-shimmer 2s linear infinite",
-              }} />
+              <div style={{ height: "100%", width: "100%", background: "linear-gradient(90deg, #036 0%, #036 40%, #4a90e2 50%, #036 60%, #036 100%)", backgroundSize: "200% 100%", animation: "benchmark-shimmer 2s linear infinite" }} />
             </div>
-            <style>{`
-              @keyframes benchmark-shimmer {
-                0% { background-position: 100% 0; }
-                100% { background-position: -100% 0; }
-              }
-            `}</style>
+            <style>{`@keyframes benchmark-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }`}</style>
             <div style={{ marginTop: 16, fontSize: 11, color: "#888" }}>
-              This typically takes 10-60 seconds. The model will be briefly stopped and restarted for a cold-load measurement.
+              Performance benchmarks take 10-60s. Quality benchmarks (HumanEval + GSM8K) take 3-7 minutes depending on model size.
             </div>
           </div>
         </Modal>
       )}
 
-      {/* Benchmark Result Modal */}
+      {/* Perf Result Modal */}
       {showResultModal && (
-        <Modal
-          title={`Qualification Report: ${showResultModal.model_id}`}
-          onClose={() => setShowResultModal(null)}
-        >
+        <Modal title={`Performance Report: ${showResultModal.model_id}`} onClose={() => setShowResultModal(null)}>
           <div style={{ fontSize: 13 }}>
-            <div style={{
-              textAlign: "center", padding: 20, marginBottom: 20,
-              background: showResultModal.verdict === "PASS" ? "#e8f5e9" : showResultModal.verdict === "WARN" ? "#fff8e1" : "#ffebee",
-              borderRadius: 8, border: `2px solid ${verdictColor(showResultModal.verdict)}`,
-            }}>
-              <div style={{ fontSize: 32, fontWeight: "bold", color: verdictColor(showResultModal.verdict) }}>
-                {showResultModal.verdict}
-              </div>
-              <div style={{ fontSize: 11, color: "#666", marginTop: 4 }}>
-                Qualified on {new Date(showResultModal.timestamp * 1000).toLocaleString()}
-              </div>
+            <div style={{ textAlign: "center", padding: 20, marginBottom: 20, background: showResultModal.verdict === "PASS" ? "#e8f5e9" : showResultModal.verdict === "WARN" ? "#fff8e1" : "#ffebee", borderRadius: 8, border: `2px solid ${verdictColor(showResultModal.verdict)}` }}>
+              <div style={{ fontSize: 32, fontWeight: "bold", color: verdictColor(showResultModal.verdict) }}>{showResultModal.verdict}</div>
+              <div style={{ fontSize: 11, color: "#666", marginTop: 4 }}>Measured {new Date(showResultModal.timestamp * 1000).toLocaleString()}</div>
             </div>
-
             <h4 style={{ marginTop: 0, marginBottom: 8 }}>Metrics</h4>
             <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 16 }}>
               <tbody>
                 {Object.entries(showResultModal.details.metrics).map(([key, m]) => (
                   <tr key={key} style={{ borderBottom: "1px solid #eee" }}>
-                    <td style={{ padding: "6px 0", textTransform: "capitalize" }}>
-                      {key.replace(/_/g, " ")}
-                    </td>
+                    <td style={{ padding: "6px 0", textTransform: "capitalize" }}>{key.replace(/_/g, " ")}</td>
                     <td style={{ padding: "6px 0", fontFamily: "monospace" }}>
                       {typeof m.value === "number" ? m.value.toFixed(2) : m.value}
                       {key === "gen_speed" && " tok/s"}
@@ -852,43 +847,175 @@ export default function App() {
                       {key === "load_time" && " s"}
                     </td>
                     <td style={{ padding: "6px 0", textAlign: "right" }}>
-                      <span style={{
-                        fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3,
-                        background: verdictColor(m.verdict), color: "#fff",
-                      }}>{m.verdict}</span>
+                      <span style={{ fontSize: 10, fontWeight: "bold", padding: "2px 6px", borderRadius: 3, background: verdictColor(m.verdict), color: "#fff" }}>{m.verdict}</span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-
             <h4 style={{ marginBottom: 8 }}>Hardware</h4>
             <div style={{ fontSize: 12, color: "#555", marginBottom: 16 }}>
               <div>Peak RAM: <b>{showResultModal.peak_ram_mb?.toFixed(1) ?? "?"} MB</b></div>
               <div>Stability: <b>{showResultModal.stability}</b></div>
             </div>
-
             <h4 style={{ marginBottom: 8 }}>Reproducibility</h4>
             <div style={{ fontSize: 11, color: "#666" }}>
-              <div style={{ marginBottom: 4 }}>SHA-256: <code style={{ wordBreak: "break-all" }}>{showResultModal.sha256 || "not available"}</code></div>
+              <div style={{ marginBottom: 4 }}>SHA-256: <code style={{ wordBreak: "break-all" }}>{showResultModal.sha256 || "n/a"}</code></div>
               <div>Prompt: <i>{showResultModal.details.prompt}</i></div>
               <div>Context: {showResultModal.details.ctx} tokens · Max tokens: {showResultModal.details.max_tokens}</div>
-            </div>
-
-            <div style={{ marginTop: 20, display: "flex", gap: 8 }}>
-              <button
-                onClick={() => { setShowResultModal(null); handleQualify(showResultModal.model_id); }}
-                disabled={!!activeBenchmarkTaskId}
-                style={{ ...btnStyle, padding: "8px 16px", background: "#eef", borderColor: "#ccf" }}
-              >Re-run Benchmark</button>
-              <button
-                onClick={() => setShowResultModal(null)}
-                style={{ ...btnStyle, padding: "8px 16px" }}
-              >Close</button>
             </div>
           </div>
         </Modal>
       )}
+
+      {/* Quality Result Modal */}
+      {showQualityResultModal && (
+        <Modal
+          title={`Quality Report: ${showQualityResultModal.model_id}`}
+          onClose={() => setShowQualityResultModal(null)}
+        >
+          <div style={{ fontSize: 13 }}>
+            <div
+              style={{
+                textAlign: "center",
+                padding: 20,
+                marginBottom: 20,
+                background: "#f5fff5",
+                borderRadius: 8,
+                border: `2px solid ${scoreColor(showQualityResultModal.overall_score)}`,
+              }}
+            >
+              <div style={{ fontSize: 32, fontWeight: "bold", color: scoreColor(showQualityResultModal.overall_score) }}>
+                {showQualityResultModal.overall_score !== null
+                  ? `${(showQualityResultModal.overall_score * 100).toFixed(0)}%`
+                  : "N/A"}
+              </div>
+              <div style={{ fontSize: 11, color: "#666", marginTop: 4 }}>
+                Overall quality · Measured{" "}
+                {new Date(showQualityResultModal.timestamp * 1000).toLocaleString()}
+              </div>
+            </div>
+
+            <h4 style={{ marginTop: 0, marginBottom: 8 }}>Coding (HumanEval)</h4>
+            {showQualityResultModal.details?.coding ? (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                  <span>
+                    <b>{showQualityResultModal.details.coding.passed}</b>/
+                    {showQualityResultModal.details.coding.total} problems passed
+                  </span>
+                  <span style={{ fontWeight: "bold", color: scoreColor(showQualityResultModal.details.coding.score) }}>
+                    {(showQualityResultModal.details.coding.score * 100).toFixed(0)}%
+                  </span>
+                </div>
+                {(showQualityResultModal.details.coding.problems || []).map((p, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      padding: 6,
+                      background: p.passed ? "#e8f5e9" : "#ffebee",
+                      borderRadius: 4,
+                      marginBottom: 4,
+                      fontSize: 11,
+                    }}
+                  >
+                    <span style={{ fontWeight: "bold" }}>{p.task_id}:</span>{" "}
+                    {p.passed ? "PASS" : "FAIL"}
+                    {p.error && (
+                      <div style={{ fontSize: 10, color: "#900", marginTop: 2 }}>
+                        {p.error.slice(0, 200)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: 12,
+                  background: "#fff8e1",
+                  borderRadius: 4,
+                  marginBottom: 16,
+                  fontSize: 12,
+                  color: "#666",
+                }}
+              >
+                Coding benchmark not run. (Note: coding requires dev mode until v0.4.1 — packaged builds skip it.)
+              </div>
+            )}
+
+            <h4 style={{ marginBottom: 8 }}>Reasoning (GSM8K)</h4>
+            {showQualityResultModal.details?.reasoning ? (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                  <span>
+                    <b>{showQualityResultModal.details.reasoning.correct}</b>/
+                    {showQualityResultModal.details.reasoning.total} problems correct
+                  </span>
+                  <span style={{ fontWeight: "bold", color: scoreColor(showQualityResultModal.details.reasoning.score) }}>
+                    {(showQualityResultModal.details.reasoning.score * 100).toFixed(0)}%
+                  </span>
+                </div>
+                {(showQualityResultModal.details.reasoning.problems || []).map((p, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      padding: 6,
+                      background: p.correct ? "#e8f5e9" : "#ffebee",
+                      borderRadius: 4,
+                      marginBottom: 4,
+                      fontSize: 11,
+                    }}
+                  >
+                    <span style={{ fontWeight: "bold" }}>Q{i + 1}:</span>{" "}
+                    {p.correct ? "correct" : `expected ${p.expected}, got ${p.got ?? "null"}`}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: 12,
+                  background: "#fff8e1",
+                  borderRadius: 4,
+                  marginBottom: 16,
+                  fontSize: 12,
+                  color: "#666",
+                }}
+              >
+                Reasoning benchmark not run.
+              </div>
+            )}
+
+            <h4 style={{ marginBottom: 8 }}>Reproducibility</h4>
+            <div style={{ fontSize: 11, color: "#666", marginBottom: 16 }}>
+              <div>
+                SHA-256:{" "}
+                <code style={{ wordBreak: "break-all" }}>
+                  {showQualityResultModal.sha256 || "n/a"}
+                </code>
+              </div>
+            </div>
+
+            <div style={{ marginTop: 20, display: "flex", gap: 8 }}>
+              <button
+                onClick={() => {
+                  setShowQualityResultModal(null);
+                  handleQualifyQuality(showQualityResultModal.model_id);
+                }}
+                disabled={!!activeBenchmarkTaskId}
+                style={{ ...btnStyle, padding: "8px 16px", background: "#f0fff0", borderColor: "#8c8" }}
+              >
+                Re-run Quality
+              </button>
+              <button onClick={() => setShowQualityResultModal(null)} style={{ ...btnStyle, padding: "8px 16px" }}>
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      
     </div>
   );
 }
