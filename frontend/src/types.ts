@@ -4,6 +4,8 @@ export interface ModelInfo {
   audit_status: "pass" | "warn" | "fail" | "un_audited";
   audit_sha256: string | null;
   audit_findings_count: number;
+  is_split?: boolean;
+  parts_count?: number;
 }
 
 export interface ServerInfo {
@@ -59,7 +61,7 @@ export interface AuditReport {
   size_bytes: number;
   audited_at: number;
   auditor: string;
-  status: "pass" | "warn" | "fail";
+  status: "pass" | "warn" | "fail" | "un_audited";
   findings: AuditFinding[];
 }
 
@@ -170,4 +172,21 @@ export interface QualityResult {
     coding: QualitySectionResult | null;
     reasoning: QualitySectionResult | null;
   };
+}
+
+export interface HfFilePart {
+  filename: string;
+  size: number;
+  part_num: number;
+}
+
+export interface HfFileGroup {
+  id: string;
+  quantization: string | null;
+  is_split: boolean;
+  is_mmproj: boolean;
+  expected_parts: number;
+  parts: HfFilePart[];
+  total_size: number;
+  complete: boolean;
 }

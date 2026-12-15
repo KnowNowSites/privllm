@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import time
@@ -18,6 +19,9 @@ from .audit_store import AuditStore
 from .containment import Containment, ContainmentStatus
 from .job_object import JobObject, JobObjectError
 
+_SPLIT_RE = re.compile(
+    r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$"
+)
 
 @dataclass
 class ServerHandle:
@@ -68,16 +72,53 @@ class ModelManager:
     # ---------- Model registry ----------
 
     def list_models(self) -> list[dict]:
-        out = []
+        """List models, grouping split GGUF parts into a single logical entry.
+
+        A file like ``foo-Q4_K_M-00001-of-00002.gguf`` plus its sibling
+        ``...-00002-of-00002.gguf`` appears once under id ``foo-Q4_K_M``.
+        The ``path`` field points at part 1 (the file llama-server must be
+        given — it discovers the remaining parts by filename pattern).
+        """
+        groups: dict[str, dict] = {}
         for f in sorted(self.models_dir.glob("*.gguf")):
             stat = f.stat()
-            out.append({
-                "id": f.stem,
+            m = _SPLIT_RE.match(f.name)
+            if m:
+                base = m.group("base")
+                part_num = int(m.group("part"))
+                total = int(m.group("total"))
+                is_split = True
+            else:
+                base = f.stem
+                part_num = 1
+                total = 1
+                is_split = False
+
+            g = groups.setdefault(base, {
+                "id": base,
+                "path": None,
+                "size_bytes": 0,
+                "modified": 0.0,
+                "is_split": is_split,
+                "parts_count": total,
+                "parts": [],
+            })
+            g["size_bytes"] += stat.st_size
+            g["modified"] = max(g["modified"], stat.st_mtime)
+            g["parts"].append({
+                "part": part_num,
                 "path": str(f),
                 "size_bytes": stat.st_size,
-                "modified": stat.st_mtime,
             })
-        return out
+            if part_num == 1:
+                g["path"] = str(f)
+
+        # If a split model had no part 1 (unexpected), fall back to first part
+        for g in groups.values():
+            if g["path"] is None and g["parts"]:
+                g["path"] = g["parts"][0]["path"]
+
+        return sorted(groups.values(), key=lambda x: x["id"])
 
     def get_model(self, model_id: str) -> Optional[dict]:
         for m in self.list_models():
@@ -109,17 +150,18 @@ class ModelManager:
         return report
 
     def get_cached_report(self, model_id: str) -> Optional[AuditReport]:
-        """Find a cached report for this model whose sha matches the current file."""
-        model = self.get_model(model_id)
-        if not model:
-            return None
-        # We don't have the current sha without hashing; return the *latest* report
-        # for this model_id if any. The manager's `require_audit_pass` always
-        # re-hashes on start to catch file tampering.
+        """Return the most recent cached audit for this model_id.
+
+        Reports are keyed by SHA-256, so multiple versions of the same
+        model_id can coexist. We return the latest by audited_at.
+        """
+        latest: Optional[AuditReport] = None
         for r in self.audit_store.all():
-            if r.model_id == model_id:
-                return r
-        return None
+            if r.model_id != model_id:
+                continue
+            if latest is None or r.audited_at > latest.audited_at:
+                latest = r
+        return latest
 
     def _ensure_audited(self, model_id: str, allow_warn: bool = True) -> AuditReport:
         """# AUDIT GATE — enforce a passing (or warn-level, if allowed) audit before start."""

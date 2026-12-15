@@ -6,6 +6,7 @@ import os
 import secrets
 import asyncio
 import logging
+import re as _re
 from pathlib import Path
 from typing import Optional
 
@@ -231,12 +232,26 @@ def admin_models() -> dict:
     items = []
     for m in manager.list_models():
         report = manager.get_cached_report(m["id"])
+
+        # Freshness check: does the cached report still describe the current
+        # primary file? For grouped split models, the report describes part 1
+        # (the file _ensure_audited hashes), so compare against part 1's size.
+        primary_size = -1
+        try:
+            primary_size = Path(m["path"]).stat().st_size
+        except Exception:
+            pass
+
+        fresh = report is not None and report.size_bytes == primary_size
+
         items.append({
             "id": m["id"],
             "size_bytes": m["size_bytes"],
-            "audit_status": report.status if report else "un_audited",
-            "audit_sha256": report.sha256 if report else None,
-            "audit_findings_count": len(report.findings) if report else 0,
+            "is_split": m.get("is_split", False),
+            "parts_count": m.get("parts_count", 1),
+            "audit_status": report.status if fresh else "un_audited",
+            "audit_sha256": report.sha256 if fresh else None,
+            "audit_findings_count": len(report.findings) if fresh else 0,
         })
     return {"models": items}
 
@@ -252,14 +267,19 @@ def admin_delete_model(model_id: str) -> dict:
     if not model:
         raise HTTPException(404, f"Model not found: {model_id}")
     
-    # 3. Delete the file
-    path = Path(model["path"])
-    try:
-        path.unlink()
-    except Exception as e:
-        raise HTTPException(500, f"Failed to delete file: {e}")
-        
-    return {"status": "deleted", "model_id": model_id}
+    # 3. Delete all parts of the model (single file or split group)
+    parts = model.get("parts") or [{"path": model["path"]}]
+    deleted = 0
+    for p in parts:
+        try:
+            Path(p["path"]).unlink()
+            deleted += 1
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            raise HTTPException(500, f"Failed to delete {p['path']}: {e}")
+
+    return {"status": "deleted", "model_id": model_id, "deleted_parts": deleted}
 
 @app.post("/admin/audit/{model_id}", dependencies=[Depends(require_key)])
 def admin_audit(model_id: str, force: bool = False) -> dict:
@@ -272,12 +292,25 @@ def admin_audit(model_id: str, force: bool = False) -> dict:
 
 @app.get("/admin/audit/{model_id}", dependencies=[Depends(require_key)])
 def admin_get_audit(model_id: str) -> dict:
-    if not manager.get_model(model_id):
+    model = manager.get_model(model_id)
+    if not model:
         raise HTTPException(404, f"Model not found: {model_id}")
     report = manager.get_cached_report(model_id)
     if not report:
         raise HTTPException(
             404, f"No cached audit for '{model_id}'. POST /admin/audit/{model_id} to run one."
+        )
+    # Freshness: if the cached report describes a different file size than
+    # the current primary file, return 404 so the caller knows to re-audit.
+    try:
+        primary_size = Path(model["path"]).stat().st_size
+    except Exception:
+        primary_size = -1
+    if report.size_bytes != primary_size:
+        raise HTTPException(
+            404,
+            f"Cached audit for '{model_id}' is stale (file changed since last audit). "
+            f"Run POST /admin/audit/{model_id}?force=true to re-audit.",
         )
     return report.to_dict()
 
@@ -524,26 +557,100 @@ async def hf_search(q: str):
         except Exception as e:
             raise HTTPException(502, f"Hugging Face search failed: {e}")
 
+_HF_SPLIT_RE = _re.compile(
+    r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$", _re.IGNORECASE
+)
+_HF_MMPROJ_RE = _re.compile(r"mmproj", _re.IGNORECASE)
+_HF_QUANT_RE = _re.compile(
+    r"(?P<quant>(?:UD-)?(?:IQ\d|Q\d|F\d+|BF\d+)(?:_[A-Za-z0-9]+)*)", _re.IGNORECASE
+)
+
+
+def _parse_hf_gguf_groups(files_raw: list[dict]) -> list[dict]:
+    """Group HF tree listing into logical model entries.
+
+    Handles:
+      - Single-file models: qwen2.5-7b-instruct-q4_k_m.gguf
+      - Split models: model-00001-of-00002.gguf + model-00002-of-00002.gguf
+      - Multimodal projectors: mmproj-*.gguf (flagged is_mmproj=true)
+
+    The returned list is sorted by total_size ascending (smallest first).
+    """
+    groups: dict[str, dict] = {}
+    for f in files_raw:
+        path = f.get("path", "")
+        if not path.lower().endswith(".gguf"):
+            continue
+        size = int(f.get("size", 0) or 0)
+
+        m = _HF_SPLIT_RE.match(path)
+        if m:
+            base = m.group("base")
+            part_num = int(m.group("part"))
+            total = int(m.group("total"))
+            is_split = True
+        else:
+            base = path[:-5]  # strip .gguf
+            part_num = 1
+            total = 1
+            is_split = False
+
+        is_mmproj = bool(_HF_MMPROJ_RE.search(base))
+
+        if base not in groups:
+            qm = _HF_QUANT_RE.search(base)
+            quant = qm.group("quant").upper() if qm else None
+            groups[base] = {
+                "id": base,
+                "quantization": quant,
+                "is_split": is_split,
+                "is_mmproj": is_mmproj,
+                "expected_parts": total,
+                "parts": [],
+                "total_size": 0,
+            }
+        groups[base]["parts"].append({
+            "filename": path,
+            "size": size,
+            "part_num": part_num,
+        })
+        groups[base]["total_size"] += size
+
+    result = []
+    for g in groups.values():
+        g["parts"].sort(key=lambda p: p["part_num"])
+        g["complete"] = len(g["parts"]) == g["expected_parts"]
+        result.append(g)
+    return result
+
+
 @app.get("/admin/hf/files", dependencies=[Depends(require_key)])
-async def hf_files(repo_id: str):
-    url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
-    async with httpx.AsyncClient(timeout=10.0) as client:
+async def hf_files(repo_id: str, include_mmproj: bool = False):
+    # recursive=true so we pick up files inside subdirectories
+    url = (
+        f"https://huggingface.co/api/models/{repo_id}/tree/main"
+        f"?recursive=true&limit=1000"
+    )
+    async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             r = await client.get(url)
             r.raise_for_status()
             data = r.json()
-            files = []
-            for f in data:
-                if f.get("type") == "file" and f.get("path", "").endswith(".gguf"):
-                    files.append({
-                        "filename": f["path"],
-                        "size": f.get("size", 0)
-                    })
-            # Sort files by size ascending (usually smallest quant first)
-            files.sort(key=lambda x: x["size"])
-            return {"repo_id": repo_id, "files": files}
         except Exception as e:
             raise HTTPException(502, f"Failed to fetch repo files: {e}")
+
+    # Only keep files (skip directory markers)
+    flat_files = [f for f in data if f.get("type") == "file"]
+
+    groups = _parse_hf_gguf_groups(flat_files)
+
+    if not include_mmproj:
+        groups = [g for g in groups if not g["is_mmproj"]]
+
+    groups.sort(key=lambda g: g["total_size"])
+
+    print(f"[HF] {repo_id}: {len(flat_files)} files, {len(groups)} groups after filter")
+    return {"repo_id": repo_id, "files": groups}
 
 @app.get("/admin/telemetry", dependencies=[Depends(require_key)])
 def admin_telemetry() -> dict:

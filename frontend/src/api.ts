@@ -10,6 +10,7 @@ import type {
   BenchmarkTask,
   BenchmarkResult,
   QualityResult,
+  HfFileGroup,
 } from "./types";
 
 const BASE = "http://127.0.0.1:8079";
@@ -39,9 +40,13 @@ export class SupervisorApi {
     );
   }
 
-  getHFFiles(repoId: string) {
-    return this.req<{ repo_id: string; files: { filename: string; size: number }[] }>(
-      `/admin/hf/files?repo_id=${encodeURIComponent(repoId)}`
+  getHFFiles(repoId: string, includeMmproj = false) {
+    const params = new URLSearchParams({
+      repo_id: repoId,
+      include_mmproj: String(includeMmproj),
+    });
+    return this.req<{ repo_id: string; files: HfFileGroup[] }>(
+      `/admin/hf/files?${params.toString()}`
     );
   }
 
@@ -68,6 +73,13 @@ export class SupervisorApi {
   }
   getAudit(modelId: string) {
     return this.req<AuditReport>(`/admin/audit/${encodeURIComponent(modelId)}`);
+  }
+
+  forceReaudit(modelId: string) {
+    return this.req<AuditReport>(
+      `/admin/audit/${encodeURIComponent(modelId)}?force=true`,
+      { method: "POST" }
+    );
   }
 
   deleteModel(modelId: string) {

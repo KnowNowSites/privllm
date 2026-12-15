@@ -71,13 +71,32 @@ class DownloadManager:
             async with httpx.AsyncClient(follow_redirects=True, timeout=None) as client:
                 async with client.stream("GET", task.url) as response:
                     response.raise_for_status()
+                    # NEW: HF sometimes returns an HTML error page with 200.
+                    ct = (response.headers.get("content-type") or "").lower()
+                    if "text/html" in ct:
+                        raise ValueError(
+                            f"Server returned HTML (content-type={ct!r}) "
+                            "instead of a GGUF file — likely an error page."
+                        )
                     task.total_bytes = int(response.headers.get("Content-Length", 0))
                     
                     with open(tmp_path, "wb") as f:
-                        async for chunk in response.aiter_bytes(chunk_size=1024 * 1024): # 1MB chunks
+                        async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                             f.write(chunk)
                             task.downloaded_bytes += len(chunk)
-            
+
+            # NEW: verify the first 4 bytes are the GGUF magic
+            try:
+                with open(tmp_path, "rb") as f:
+                    magic = f.read(4)
+            except Exception as e:
+                raise ValueError(f"Cannot read downloaded file: {e}")
+            if magic != b"GGUF":
+                raise ValueError(
+                    f"Downloaded file is not a GGUF (magic={magic!r}). "
+                    "The server may have returned an HTML error page."
+                )
+
             # Rename .part to final
             if dest_path.exists():
                 os.remove(dest_path)

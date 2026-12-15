@@ -13,6 +13,7 @@ import type {
   ModelInfo,
   QualityResult,
   ServerInfo,
+  HfFileGroup,
 } from "./types";
 import { Modal } from "./Modal";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -76,7 +77,8 @@ export default function App() {
   const [hfResults, setHfResults] = useState<{ id: string; downloads: number; likes: number }[]>([]);
   const [hfLoading, setHfLoading] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
-  const [repoFiles, setRepoFiles] = useState<{ filename: string; size: number }[]>([]);
+  const [repoFiles, setRepoFiles] = useState<HfFileGroup[]>([]);
+  const [showMmproj, setShowMmproj] = useState(false);
 
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -86,6 +88,7 @@ export default function App() {
   const [pending, setPending] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [startingModel, setStartingModel] = useState<string | null>(null);
 
   const lastCompletedId = useRef<string | null>(null);
   const hasActiveRef = useRef(false);
@@ -337,7 +340,8 @@ export default function App() {
   // ---------- Models ----------
 
   async function handleStart(modelId: string) {
-    if (!api) return;
+    if (!api || startingModel) return;
+    setStartingModel(modelId);
     try {
       await api.startModel(modelId, { threads: settings.threads, ctx: settings.ctx });
       setActiveModel(modelId);
@@ -348,6 +352,7 @@ export default function App() {
       await refresh();
       setSidebarTab("chats");
     } catch (e) { setApiError(String(e)); }
+    finally { setStartingModel(null); }
   }
 
   async function handleStop() {
@@ -368,12 +373,46 @@ export default function App() {
     } catch (e) { setApiError(String(e)); }
   }
 
-  async function handleShowAudit(modelId: string) {
+  async function handleShowAudit(modelId: string, status?: string) {
     if (!api) return;
+
+    // If already known to be un_audited, skip the API call (which returns 404)
+    // and open the modal with a placeholder report
+    if (status === "un_audited") {
+      setAuditReport({
+        model_id: modelId,
+        model_path: "",
+        sha256: "",
+        size_bytes: 0,
+        audited_at: Date.now() / 1000,
+        auditor: "(not yet audited)",
+        status: "un_audited",
+        findings: [],
+      });
+      return;
+    }
+
     try {
       const report = await api.getAudit(modelId);
       setAuditReport(report);
-    } catch (e) { setApiError(String(e)); }
+    } catch (e) {
+      // 404 = cached report stale (file changed); show placeholder
+      const errStr = String(e);
+      if (errStr.includes("404") || errStr.includes("No cached audit") || errStr.includes("stale")) {
+        setAuditReport({
+          model_id: modelId,
+          model_path: "",
+          sha256: "",
+          size_bytes: 0,
+          audited_at: Date.now() / 1000,
+          auditor: "(stale audit — file changed since last audit)",
+          status: "un_audited",
+          findings: [],
+        });
+      } else {
+        setApiError(errStr);
+      }
+    }
   }
 
   // ---------- Benchmarks ----------
@@ -418,23 +457,45 @@ export default function App() {
     } catch (e) { setApiError(String(e)); } finally { setHfLoading(false); }
   }
 
-  async function handleSelectRepo(repoId: string) {
+  async function handleSelectRepo(repoId: string, includeMmproj = false) {
     if (!api) return;
-    setSelectedRepo(repoId); setHfLoading(true); setRepoFiles([]);
+    setSelectedRepo(repoId);
+    setHfLoading(true);
+    setRepoFiles([]);
     try {
-      const res = await api.getHFFiles(repoId);
+      const res = await api.getHFFiles(repoId, includeMmproj);
       setRepoFiles(res.files);
-    } catch (e) { setApiError(String(e)); } finally { setHfLoading(false); }
+    } catch (e) {
+      setApiError(String(e));
+    } finally {
+      setHfLoading(false);
+    }
   }
 
-  async function handleDownloadHF(filename: string) {
+  async function handleDownloadGroup(group: HfFileGroup) {
     if (!api || !selectedRepo) return;
-    const url = `https://huggingface.co/${selectedRepo}/resolve/main/${filename}`;
-    const saveName = filename.split("/").pop() || filename;
+    if (!group.complete) {
+      if (
+        !confirm(
+          `This model is incomplete (${group.parts.length}/${group.expected_parts} parts available). Download anyway?`
+        )
+      ) {
+        return;
+      }
+    }
     try {
-      await api.startDownload(url, saveName);
-      setShowDownload(false); setSelectedRepo(null); setHfResults([]); setHfQuery("");
-    } catch (e) { setApiError(String(e)); }
+      for (const part of group.parts) {
+        const url = `https://huggingface.co/${selectedRepo}/resolve/main/${part.filename}`;
+        const saveName = part.filename.split("/").pop() || part.filename;
+        await api.startDownload(url, saveName);
+      }
+      setShowDownload(false);
+      setSelectedRepo(null);
+      setRepoFiles([]);
+      setHfQuery("");
+    } catch (e) {
+      setApiError(String(e));
+    }
   }
 
   async function handleDownload() {
@@ -550,21 +611,63 @@ export default function App() {
                 <h2 style={{ margin: 0, fontSize: 16 }}>Models</h2>
                 <button onClick={() => setShowDownload(true)} style={{ ...btnStyle, background: "#eef", borderColor: "#ccf" }}>Download</button>
               </div>
-              {models.map((m) => (
-                <div key={m.id} style={{ padding: "8px 0", borderBottom: "1px solid #eee" }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, wordBreak: "break-all" }}>{m.id}</div>
-                  <div style={{ fontSize: 11, color: "#555", marginTop: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span>{(m.size_bytes / 1e9).toFixed(2)} GB</span>
-                    <span onClick={() => m.audit_status !== "un_audited" && handleShowAudit(m.id)} style={{ cursor: m.audit_status !== "un_audited" ? "pointer" : "default", textDecoration: "underline", color: m.audit_status === "pass" ? "#0a7" : m.audit_status === "warn" ? "#c70" : "#c00" }} title="Click for audit details">{m.audit_status}</span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-                    <button onClick={() => handleStart(m.id)} disabled={m.audit_status === "fail"} style={btnStyle}>Start</button>
-                    <button onClick={() => handleQualifyPerf(m.id)} disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId} style={{ ...btnStyle, background: "#f0f4ff", borderColor: "#ccf" }} title="Performance benchmark: load time, TTFT, tok/s, RAM">Qualify</button>
-                    <button onClick={() => handleQualifyQuality(m.id)} disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId} style={{ ...btnStyle, background: "#f0fff0", borderColor: "#8c8" }} title="Quality benchmark: HumanEval coding + GSM8K reasoning">Test Quality</button>
-                    <button onClick={() => handleDelete(m.id)} style={{ ...btnStyle, color: "#c00" }}>Delete</button>
-                  </div>
-                </div>
-              ))}
+              {models.map((m) => {
+                  const isRunning = servers.some(s => s.model_id === m.id && s.status === "ready");
+                  const isLoading = startingModel === m.id;
+                  return (
+                      <div key={m.id} style={{ padding: "8px 0", borderBottom: "1px solid #eee" }}>
+                          <div style={{ fontWeight: 600, fontSize: 13, wordBreak: "break-all" }}>
+                              {m.id}
+                              {isRunning && (
+                                  <span style={{ color: "#0a7", fontSize: 11, marginLeft: 6, fontWeight: "normal" }}>
+                                      ● running
+                                  </span>
+                              )}
+                          </div>
+                          <div style={{ fontSize: 11, color: "#555", marginTop: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                              <span>
+                                  {(m.size_bytes / 1e9).toFixed(2)} GB
+                                  {m.is_split ? ` · ${m.parts_count ?? "?"} parts` : ""}
+                              </span>
+                              <span
+                                  onClick={() => handleShowAudit(m.id, m.audit_status)}
+                                  style={{
+                                      cursor: "pointer",
+                                      textDecoration: "underline",
+                                      color: m.audit_status === "pass" ? "#0a7" : m.audit_status === "warn" ? "#c70" : m.audit_status === "fail" ? "#c00" : "#888",
+                                  }}
+                                  title="Click for audit details"
+                              >
+                                  {m.audit_status}
+                              </span>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                              <button
+                                  onClick={() => handleStart(m.id)}
+                                  disabled={m.audit_status === "fail" || isRunning || startingModel !== null}
+                                  style={btnStyle}
+                              >
+                                  {isLoading ? "Loading..." : isRunning ? "Running" : "Start"}
+                              </button>
+                              <button
+                                  onClick={() => handleQualifyPerf(m.id)}
+                                  disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId || isRunning || isLoading}
+                                  style={{ ...btnStyle, background: "#f0f4ff", borderColor: "#ccf" }}
+                              >Qualify</button>
+                              <button
+                                  onClick={() => handleQualifyQuality(m.id)}
+                                  disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId || isRunning || isLoading}
+                                  style={{ ...btnStyle, background: "#f0fff0", borderColor: "#8c8" }}
+                              >Test Quality</button>
+                              <button
+                                  onClick={() => handleDelete(m.id)}
+                                  disabled={isRunning || isLoading}
+                                  style={{ ...btnStyle, color: "#c00" }}
+                              >Delete</button>
+                          </div>
+                      </div>
+                  );
+              })}
             </>
           )}
 
@@ -770,14 +873,90 @@ export default function App() {
               )}
               {selectedRepo && (
                 <div style={{ marginTop: 12 }}>
-                  <button onClick={() => { setSelectedRepo(null); setRepoFiles([]); }} style={{ ...btnStyle, marginBottom: 8 }}>← Back to search</button>
-                  <div style={{ fontWeight: "bold", fontSize: 13, marginBottom: 8, wordBreak: "break-all" }}>{selectedRepo}</div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                    <button
+                      onClick={() => { setSelectedRepo(null); setRepoFiles([]); }}
+                      style={btnStyle}
+                    >
+                      ← Back to search
+                    </button>
+                    <label style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={showMmproj}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setShowMmproj(next);
+                          if (selectedRepo) handleSelectRepo(selectedRepo, next);
+                        }}
+                      />
+                      Show multimodal projectors
+                    </label>
+                  </div>
+                  <div style={{ fontWeight: "bold", fontSize: 13, marginBottom: 8, wordBreak: "break-all" }}>
+                    {selectedRepo}
+                  </div>
                   {hfLoading && <div style={{ fontSize: 12, color: "#666" }}>Loading files...</div>}
-                  {!hfLoading && repoFiles.length === 0 && <div style={{ fontSize: 12, color: "#c00" }}>No .gguf files found in this repo.</div>}
-                  {repoFiles.map(f => (
-                    <div key={f.filename} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid #eee" }}>
-                      <div style={{ fontSize: 12, wordBreak: "break-all" }}>{f.filename}<div style={{ color: "#888", fontSize: 10 }}>{(f.size / 1e9).toFixed(2)} GB</div></div>
-                      <button onClick={() => handleDownloadHF(f.filename)} style={{ ...btnStyle, padding: "2px 8px", background: "#eef", borderColor: "#ccf" }}>Download</button>
+                  {!hfLoading && repoFiles.length === 0 && (
+                    <div style={{ fontSize: 12, color: "#c00" }}>
+                      No .gguf files found in this repo.
+                    </div>
+                  )}
+                  {repoFiles.map((g) => (
+                    <div
+                      key={g.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "8px 4px",
+                        borderBottom: "1px solid #eee",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ fontSize: 12, wordBreak: "break-all", flex: 1 }}>
+                        <div style={{ fontWeight: "bold" }}>
+                          {g.id}
+                          {g.is_mmproj && (
+                            <span style={{ fontSize: 10, color: "#c70", marginLeft: 6, fontWeight: "normal" }}>
+                              (projector)
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ color: "#888", fontSize: 10, marginTop: 2 }}>
+                          {g.quantization && (
+                            <span
+                              style={{
+                                background: "#eef",
+                                padding: "1px 5px",
+                                borderRadius: 3,
+                                marginRight: 6,
+                                color: "#036",
+                              }}
+                            >
+                              {g.quantization}
+                            </span>
+                          )}
+                          {(g.total_size / 1e9).toFixed(2)} GB
+                          {g.is_split && ` · ${g.parts.length}/${g.expected_parts} parts`}
+                          {!g.complete && (
+                            <span style={{ color: "#c00" }}> · incomplete</span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadGroup(g)}
+                        disabled={!g.complete}
+                        style={{
+                          ...btnStyle,
+                          padding: "4px 10px",
+                          background: "#eef",
+                          borderColor: "#ccf",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {g.is_split ? `Download (${g.parts.length})` : "Download"}
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -795,19 +974,50 @@ export default function App() {
       )}
 
       {auditReport && (
-        <Modal title={`Audit Report: ${auditReport.model_id}`} onClose={() => setAuditReport(null)}>
-          <div style={{ fontSize: 13 }}>
-            <p><strong>Status:</strong> <span style={{ color: auditReport.status === "pass" ? "#0a7" : auditReport.status === "warn" ? "#c70" : "#c00", fontWeight: "bold" }}>{auditReport.status.toUpperCase()}</span></p>
-            <p><strong>SHA-256:</strong> <code style={{ fontSize: 11, wordBreak: "break-all" }}>{auditReport.sha256}</code></p>
-            <h4 style={{ marginBottom: 8 }}>Findings ({auditReport.findings.length})</h4>
-            {auditReport.findings.map((f, i) => (
-              <div key={i} style={{ padding: 8, marginBottom: 8, background: "#f5f5f5", borderLeft: `4px solid ${f.severity === "fail" ? "#c00" : f.severity === "warn" ? "#c70" : "#0a7"}` }}>
-                <div style={{ fontWeight: "bold", fontSize: 12 }}>[{f.severity.toUpperCase()}] {f.code}</div>
-                <div style={{ marginTop: 4 }}>{f.message}</div>
+          <Modal title={`Audit Report: ${auditReport.model_id}`} onClose={() => setAuditReport(null)}>
+              <div style={{ fontSize: 13 }}>
+                  {auditReport.status === "un_audited" ? (
+                      <>
+                          <p style={{ marginBottom: 16, fontWeight: "bold" }}>
+                              This model has not been audited yet.
+                          </p>
+                          <p style={{ marginBottom: 16 }}>
+                              Click <b>Force Re-audit</b> below to run the static analysis now,
+                              or click <b>Start</b> to auto-audit and load the model.
+                          </p>
+                          <div style={{ marginBottom: 16, fontSize: 11, color: "#888" }}>
+                              Audit checks: GGUF structure, chat template for SSTI markers, tokenizer sanity.
+                          </div>
+                      </>
+                  ) : (
+                      <>
+                          <p><strong>Status:</strong> <span style={{ color: auditReport.status === "pass" ? "#0a7" : auditReport.status === "warn" ? "#c70" : "#c00", fontWeight: "bold" }}>{auditReport.status.toUpperCase()}</span></p>
+                          <p><strong>SHA-256:</strong> <code style={{ fontSize: 11, wordBreak: "break-all" }}>{auditReport.sha256}</code></p>
+                          <h4 style={{ marginBottom: 8 }}>Findings ({auditReport.findings.length})</h4>
+                          {auditReport.findings.map((f, i) => (
+                              <div key={i} style={{ padding: 8, marginBottom: 8, background: "#f5f5f5", borderLeft: `4px solid ${f.severity === "fail" ? "#c00" : f.severity === "warn" ? "#c70" : "#0a7"}` }}>
+                                  <div style={{ fontWeight: "bold", fontSize: 12 }}>[{f.severity.toUpperCase()}] {f.code}</div>
+                                  <div style={{ marginTop: 4 }}>{f.message}</div>
+                              </div>
+                          ))}
+                      </>
+                  )}
+                  <div style={{ marginTop: 16, display: "flex", gap: 8 }}>
+                      <button
+                          onClick={async () => {
+                              if (!api || !auditReport) return;
+                              try {
+                                  const fresh = await api.forceReaudit(auditReport.model_id);
+                                  setAuditReport(fresh);
+                                  await refresh();
+                              } catch (e) { setApiError(String(e)); }
+                          }}
+                          style={btnStyle}
+                      >Force Re-audit</button>
+                      <button onClick={() => setAuditReport(null)} style={btnStyle}>Close</button>
+                  </div>
               </div>
-            ))}
-          </div>
-        </Modal>
+          </Modal>
       )}
 
       {/* Benchmark Progress Modal (works for perf and quality) */}
