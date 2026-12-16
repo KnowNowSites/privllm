@@ -188,6 +188,7 @@ export default function App() {
         if (status.status === "completed") {
           setActiveBenchmarkTaskId(null);
           setShowBenchmarkModal(false);
+          setApiError(null);
           if (status.result) {
             // Detect task kind from the result shape
             const result = status.result as any;
@@ -230,18 +231,40 @@ export default function App() {
     };
   }, [api, activeBenchmarkTaskId]);
 
-  // Safety: if a benchmark has been "running" for >12 minutes, surface a warning
+  // Safety: warn if benchmark progress STALLS (no change) for >3 minutes.
+  // Total time can legitimately be 20-30 min for dense 27B models at 5 tok/s.
+  const lastProgressRef = useRef<{ taskId: string; progress: string; ts: number } | null>(null);
+
   useEffect(() => {
-    if (!activeBenchmarkTaskId || !activeBenchmarkStatus) return;
-    const timer = setTimeout(() => {
-      if (activeBenchmarkTaskId === activeBenchmarkStatus.task_id) {
-        setApiError(
-          "Benchmark has been running for over 12 minutes. Check the sidecar terminal for errors."
-        );
+    if (!activeBenchmarkTaskId || !activeBenchmarkStatus) {
+      lastProgressRef.current = null;
+      return;
+    }
+    const progress = activeBenchmarkStatus.progress || "";
+    const now = Date.now();
+    const prev = lastProgressRef.current;
+    if (!prev || prev.taskId !== activeBenchmarkTaskId || prev.progress !== progress) {
+      lastProgressRef.current = { taskId: activeBenchmarkTaskId, progress, ts: now };
+    }
+  }, [activeBenchmarkTaskId, activeBenchmarkStatus?.progress]);
+
+  useEffect(() => {
+    if (!activeBenchmarkTaskId) return;
+    const interval = setInterval(() => {
+      const p = lastProgressRef.current;
+      if (p && p.taskId === activeBenchmarkTaskId) {
+        const stalledMs = Date.now() - p.ts;
+        if (stalledMs > 3 * 60 * 1000) {
+          setApiError(
+            `Benchmark progress has stalled for ${Math.round(stalledMs / 60000)} minutes ` +
+            `(last update: "${p.progress}"). Slow dense models can take 20-30 minutes total — ` +
+            `check the sidecar terminal if worried.`
+          );
+        }
       }
-    }, 12 * 60 * 1000);
-    return () => clearTimeout(timer);
-  }, [activeBenchmarkTaskId, activeBenchmarkStatus?.task_id]);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [activeBenchmarkTaskId]);
 
   useEffect(() => {
     if (sidebarTab === "benchmarks" && api) {
@@ -359,6 +382,14 @@ export default function App() {
     if (!api) return;
     try {
       await api.stopAll();
+      await refresh();
+    } catch (e) { setApiError(String(e)); }
+  }
+
+  async function handleStopModel(serverId: string) {
+    if (!api) return;
+    try {
+      await api.stopServer(serverId);
       await refresh();
     } catch (e) { setApiError(String(e)); }
   }
@@ -612,9 +643,9 @@ export default function App() {
                 <button onClick={() => setShowDownload(true)} style={{ ...btnStyle, background: "#eef", borderColor: "#ccf" }}>Download</button>
               </div>
               {models.map((m) => {
-                  const isRunning = servers.some(s => s.model_id === m.id && s.status === "ready");
-                  const isLoading = startingModel === m.id;
-                  return (
+                  const runningServer = servers.find(s => s.model_id === m.id && s.status === "ready");
+                  const isRunning = !!runningServer;
+                  const isLoading = startingModel === m.id;                  return (
                       <div key={m.id} style={{ padding: "8px 0", borderBottom: "1px solid #eee" }}>
                           <div style={{ fontWeight: 600, fontSize: 13, wordBreak: "break-all" }}>
                               {m.id}
@@ -642,13 +673,23 @@ export default function App() {
                               </span>
                           </div>
                           <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                          {isRunning && runningServer ? (
+                              <button
+                                  onClick={() => handleStopModel(runningServer.id)}
+                                  style={{ ...btnStyle, background: "#fee", borderColor: "#fbb", color: "#c00" }}
+                                  title="Stop this model"
+                              >
+                                  Stop
+                              </button>
+                          ) : (
                               <button
                                   onClick={() => handleStart(m.id)}
-                                  disabled={m.audit_status === "fail" || isRunning || startingModel !== null}
+                                  disabled={m.audit_status === "fail" || startingModel !== null}
                                   style={btnStyle}
                               >
-                                  {isLoading ? "Loading..." : isRunning ? "Running" : "Start"}
+                                  {isLoading ? "Loading..." : "Start"}
                               </button>
+                          )}
                               <button
                                   onClick={() => handleQualifyPerf(m.id)}
                                   disabled={m.audit_status === "fail" || !!activeBenchmarkTaskId || isRunning || isLoading}
@@ -750,7 +791,7 @@ export default function App() {
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button onClick={() => setShowSettings(true)} style={btnStyle}>Settings</button>
-            <button onClick={handleStop} disabled={servers.length === 0} style={btnStyle}>Stop Model</button>
+            <button onClick={handleStop} disabled={servers.length === 0} style={btnStyle}>Stop All</button>
           </div>
         </header>
 

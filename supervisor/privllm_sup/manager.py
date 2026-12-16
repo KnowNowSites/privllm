@@ -23,6 +23,8 @@ _SPLIT_RE = re.compile(
     r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$"
 )
 
+_MMPROJ_RE = re.compile(r"mmproj", re.IGNORECASE)
+
 @dataclass
 class ServerHandle:
     id: str
@@ -81,6 +83,8 @@ class ModelManager:
         """
         groups: dict[str, dict] = {}
         for f in sorted(self.models_dir.glob("*.gguf")):
+            if _MMPROJ_RE.search(f.name):
+                continue  # mmproj-* is a multimodal projector, not a loadable chat model
             stat = f.stat()
             m = _SPLIT_RE.match(f.name)
             if m:
@@ -178,6 +182,12 @@ class ModelManager:
         if cached is None:
             # First-seen or changed file — run a fresh audit.
             cached = self.auditor.audit(model_id, path)
+            self.audit_store.put(cached)
+        elif cached.model_id != model_id:
+            # SHA matched but the entry was stored under a stale model_id
+            # (e.g., pre-grouping `foo-00001-of-00002` vs grouped `foo`).
+            # Re-save under the current model_id so admin_models lookup succeeds.
+            cached.model_id = model_id
             self.audit_store.put(cached)
 
         if cached.status == "fail":

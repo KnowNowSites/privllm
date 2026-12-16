@@ -133,6 +133,13 @@ export class SupervisorApi {
     return this.req<{ stopped: number }>("/admin/stop-all", { method: "POST" });
   }
 
+  stopServer(serverId: string) {
+    return this.req<{ status: string; server_id: string }>(
+      `/admin/stop/${encodeURIComponent(serverId)}`,
+      { method: "POST" }
+    );
+  }
+
   // --- Conversations ---
   getConversations() {
     return this.req<{ conversations: ConversationInfo[] }>("/admin/conversations");
