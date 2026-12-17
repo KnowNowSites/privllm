@@ -220,6 +220,7 @@ class ModelManager:
         threads: Optional[int] = None,
         ctx: Optional[int] = None,
         allow_warn: bool = True,
+        harness: bool = False,
     ) -> ServerHandle:
         # AUDIT GATE — this raises AuditRefused if the model has not passed
         self._ensure_audited(model_id, allow_warn=allow_warn)
@@ -244,7 +245,8 @@ class ModelManager:
             "--port", str(port),
             "-ngl", "0",
         ]
-
+        if harness:
+            cmd.extend(["-np", "1", "--no-reasoning-preserve", "--jinja"])
         creationflags = 0
         if os.name == "nt":
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW

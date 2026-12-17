@@ -7,6 +7,7 @@ import secrets
 import asyncio
 import logging
 import re as _re
+import uuid as _uuid
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +25,7 @@ from .conversations import ConversationStore
 from .bench_store import BenchmarkStore
 from .benchmarks import BenchmarkOrchestrator
 from fastapi.middleware.cors import CORSMiddleware
+from .harness_agent import HarnessSession
 
 # Windows asyncio emits spurious ConnectionResetError tracebacks when a client
 # closes a stream abruptly (WinError 10054). These are cosmetic — silence them.
@@ -782,6 +784,62 @@ def get_leaderboard() -> dict:
 def clear_benchmark(model_id: str) -> dict:
     count = bench_store.delete_for_model(model_id)
     return {"deleted": count, "model_id": model_id}
+
+# ---------- Admin: harness ----------
+
+_harness_sessions: dict[str, HarnessSession] = {}
+
+
+@app.post("/harness/sessions", dependencies=[Depends(require_key)])
+async def harness_create_session(model_id: str, working_dir: str) -> dict:
+    if model_id in [s.model_id for s in _harness_sessions.values()]:
+        raise HTTPException(409, f"model {model_id} already has an active session")
+    wd = Path(working_dir).resolve()
+    if not wd.exists() or not wd.is_dir():
+        raise HTTPException(400, f"working_dir does not exist: {working_dir}")
+    try:
+        handle = manager.start(model_id, threads=24, ctx=16384, harness=True)
+    except Exception as e:
+        raise HTTPException(500, f"failed to start harness server: {e}")
+    sid = str(_uuid.uuid4())
+    sess = HarnessSession(
+        session_id=sid, model_id=model_id, working_dir=wd,
+        port=handle.port, server_id=handle.id,
+    )
+    _harness_sessions[sid] = sess
+    return {"session_id": sid, "port": handle.port, "model_id": model_id}
+
+
+@app.post("/harness/sessions/{session_id}/turn", dependencies=[Depends(require_key)])
+async def harness_turn(session_id: str, message: str) -> dict:
+    sess = _harness_sessions.get(session_id)
+    if not sess:
+        raise HTTPException(404, f"session not found: {session_id}")
+    return await sess.run_turn(message)
+
+
+@app.get("/harness/sessions", dependencies=[Depends(require_key)])
+def harness_list_sessions() -> dict:
+    return {"sessions": [
+        {
+            "session_id": s.session_id, "model_id": s.model_id,
+            "working_dir": str(s.working_dir), "port": s.port,
+            "turns_used": s.turns_used, "total_prompt_tokens": s.total_prompt_tokens,
+        }
+        for s in _harness_sessions.values()
+    ]}
+
+
+@app.delete("/harness/sessions/{session_id}", dependencies=[Depends(require_key)])
+def harness_close_session(session_id: str) -> dict:
+    sess = _harness_sessions.pop(session_id, None)
+    if not sess:
+        raise HTTPException(404, f"session not found: {session_id}")
+    try:
+        manager.stop(sess.server_id)
+    except Exception:
+        pass
+    return {"status": "closed", "session_id": session_id}
 
 # ---------- Entrypoint ----------
 
