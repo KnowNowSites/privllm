@@ -22,13 +22,17 @@ Tools:
 - search(pattern, path?, glob?): Search for a regex pattern. Returns paths + line numbers — use this before read_file.
 - edit_file(path, old_str, new_str): Replace exactly one occurrence of old_str with new_str. old_str must match exactly once. File must have been read in this session first.
 - write_file(path, content): Create a NEW file. Refuses if path exists — use edit_file for existing files.
+- bash(command, timeout_ms?): Run ONE shell command. No chaining, no pipes, no redirects. Forbidden chars: ; | & ` $ > < % ^. Output capped at ~500 tokens.
 
 Rules:
 1. Search before reading. Locate code with search; read the exact region.
 2. Never edit a file you have not read in this session.
 3. For edits, use edit_file with a unique context string. Never use write_file to modify existing files.
-4. Cap output. Report findings concisely.
-5. Final message: bullet list of what you found or changed. No preamble.
+4. Use bash for tests, git read commands, and info queries. Never chain commands with `;` `&&` `||` `|`. For long output, use tool flags (e.g. `git log -20` not `git log | head -20`).
+5. Run relevant tests after edits. Report pass/fail with counts.
+6. If a command times out or errors, report the exact error. Do not retry blindly.
+7. If you need to install a package or fetch network resources, stop and ask first.
+8. Final message: bullet list of what you found or changed. No preamble.
 """
 
 MAX_TURNS = 12

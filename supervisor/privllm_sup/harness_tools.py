@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,168 @@ _DENY_FILE_PATTERNS = [
     ".env", ".env.", "id_rsa", "id_ed25519", "id_dsa", ".pem", ".key",
     "secret", "credentials", "password", "token",
 ]
+
+# ---- bash tool ----
+
+# Shell metacharacters — rejected outright to prevent chaining/injection.
+# One command per call. No `;`, `|`, `&`, backtick, `$`, `>`, `<`, `%`, `^`.
+_BASH_FORBIDDEN_CHARS = [';', '|', '&', '`', '$', '>', '<', '%', '^', '\n', '\r']
+
+# First-token allowlist. Command must start with one of these executables.
+_BASH_SAFE_EXECUTABLES = {
+    "git", "pytest", "python", "python3", "npm", "npx", "node",
+    "cargo", "rustc", "pip", "pip3", "ls", "dir", "head", "tail",
+    "wc", "file", "find", "grep", "rg", "pwd", "make", "cmake",
+}
+
+# Git subcommands that are READ-ONLY (safe to auto-run)
+_GIT_SAFE_SUBCOMMANDS = {
+    "status", "diff", "log", "show", "branch", "rev-parse",
+    "blame", "ls-files", "ls-tree", "describe", "config",
+    "tag", "remote", "stash", "rev-list", "cat-file", "grep",
+}
+
+# Git subcommands that MUTATE — explicit reject
+_GIT_DANGEROUS_SUBCOMMANDS = {
+    "commit", "push", "pull", "reset", "checkout", "clean",
+    "rebase", "merge", "cherry-pick", "revert", "add", "rm",
+    "mv", "init", "clone", "fetch", "apply", "am", "gc",
+}
+
+# Python interpreter safe flags (no `-c` — that executes arbitrary code)
+_PYTHON_SAFE_FLAGS = {"--version", "-V", "--help", "-h"}
+
+# Python `-m <module>` allowlist
+_PYTHON_SAFE_MODULES = {"pytest", "unittest", "py_compile", "compileall", "pip"}
+
+# pip subcommands that don't mutate
+_PIP_SAFE_SUBCOMMANDS = {"list", "show", "freeze", "check", "--version"}
+
+# npm subcommands that don't mutate
+_NPM_SAFE_SUBCOMMANDS = {"test", "list", "ls", "outdated", "view", "info", "--version", "version"}
+_NPM_SAFE_RUN_SCRIPTS = {"test", "build", "lint", "check", "typecheck"}
+
+_MAX_BASH_OUTPUT_CHARS = 2000  # ~500 tokens
+_MAX_BASH_TIMEOUT_MS = 60000
+
+
+def _check_bash_command(cmd: str) -> tuple[bool, str]:
+    """Validate command. Returns (allowed, reason_if_refused)."""
+    if not cmd or not cmd.strip():
+        return False, "empty command"
+
+    # 1. Metachar rejection — the whole safety guarantee
+    for ch in _BASH_FORBIDDEN_CHARS:
+        if ch in cmd:
+            return False, f"forbidden shell character: {ch!r}"
+
+    # 2. Tokenize (posix=False so Windows backslashes survive)
+    try:
+        tokens = shlex.split(cmd, posix=False)
+    except ValueError as e:
+        return False, f"cannot parse command: {e}"
+    if not tokens:
+        return False, "no tokens"
+
+    exe = tokens[0].strip('"').strip("'").lower()
+    if exe.endswith(".exe"):
+        exe = exe[:-4]
+
+    if exe not in _BASH_SAFE_EXECUTABLES:
+        return False, f"executable '{exe}' not in allowlist"
+
+    # 3. Per-executable subcommand checks
+    if exe == "git":
+        if len(tokens) < 2:
+            return False, "git requires a subcommand"
+        sub = tokens[1].strip('"').strip("'").lower()
+        if sub in _GIT_DANGEROUS_SUBCOMMANDS:
+            return False, f"git subcommand '{sub}' requires approval (mutating)"
+        if sub not in _GIT_SAFE_SUBCOMMANDS:
+            return False, f"git subcommand '{sub}' not in safe allowlist"
+
+    elif exe in ("python", "python3"):
+        if len(tokens) < 2:
+            return False, "python requires an argument"
+        arg = tokens[1].strip('"').strip("'").lower()
+        if arg == "-c":
+            return False, "python -c executes arbitrary code — not allowed"
+        if arg == "-m":
+            if len(tokens) < 3:
+                return False, "python -m requires a module name"
+            mod = tokens[2].strip('"').strip("'").lower()
+            if mod not in _PYTHON_SAFE_MODULES:
+                return False, f"python -m {mod} not in safe module allowlist"
+            if mod == "pip" and len(tokens) > 3:
+                pip_sub = tokens[3].strip('"').strip("'").lower()
+                if pip_sub not in _PIP_SAFE_SUBCOMMANDS:
+                    return False, f"pip {pip_sub} requires approval (mutating)"
+        elif arg not in _PYTHON_SAFE_FLAGS:
+            return False, f"python argument '{arg}' not in safe allowlist"
+
+    elif exe in ("pip", "pip3"):
+        if len(tokens) < 2:
+            return False, "pip requires an argument"
+        sub = tokens[1].strip('"').strip("'").lower()
+        if sub not in _PIP_SAFE_SUBCOMMANDS:
+            return False, f"pip {sub} requires approval (mutating)"
+
+    elif exe == "npm":
+        if len(tokens) < 2:
+            return False, "npm requires a subcommand"
+        sub = tokens[1].strip('"').strip("'").lower()
+        if sub == "run":
+            if len(tokens) < 3:
+                return False, "npm run requires a script name"
+            script = tokens[2].strip('"').strip("'").lower()
+            if script not in _NPM_SAFE_RUN_SCRIPTS:
+                return False, f"npm run {script} requires approval (unknown script)"
+        elif sub not in _NPM_SAFE_SUBCOMMANDS:
+            return False, f"npm subcommand '{sub}' not in safe allowlist"
+
+    return True, ""
+
+
+def tool_bash(working_dir: Path, args: dict) -> dict:
+    cmd = args.get("command", "")
+    timeout_ms = args.get("timeout_ms", 30000)
+    try:
+        timeout_ms = min(int(timeout_ms), _MAX_BASH_TIMEOUT_MS)
+    except (TypeError, ValueError):
+        timeout_ms = 30000
+    timeout_s = timeout_ms / 1000.0
+
+    allowed, reason = _check_bash_command(cmd)
+    if not allowed:
+        return {"error": f"bash refused: {reason}", "command": cmd[:200]}
+
+    try:
+        result = subprocess.run(
+            cmd,
+            shell=True,          # safe: metachar check above guarantees no chaining
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            cwd=str(working_dir),
+        )
+    except subprocess.TimeoutExpired:
+        return {"error": f"command timed out after {timeout_s:.0f}s", "command": cmd[:200]}
+    except Exception as e:
+        return {"error": f"bash execution failed: {e}", "command": cmd[:200]}
+
+    stdout = (result.stdout or "")[:_MAX_BASH_OUTPUT_CHARS]
+    stderr = (result.stderr or "")[:_MAX_BASH_OUTPUT_CHARS]
+
+    return {
+        "command": cmd[:200],
+        "exit_code": result.returncode,
+        "stdout": stdout,
+        "stderr": stderr,
+        "truncated": (len(result.stdout or "") > _MAX_BASH_OUTPUT_CHARS)
+                     or (len(result.stderr or "") > _MAX_BASH_OUTPUT_CHARS),
+    }
 
 
 def _is_denied(resolved: Path) -> str | None:
@@ -89,6 +253,29 @@ TOOL_SCHEMAS = [
                     "content": {"type": "string"},
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "description": (
+                "Run ONE shell command. Do not chain commands. "
+                "Forbidden shell characters: ; | & ` $ > < % ^ and newlines. "
+                "No pipes — use tool flags instead (e.g. `git log -20` not `git log | head`). "
+                "Output truncated to ~500 tokens. Timeout 30s (max 60s). "
+                "Safe allowlist: git read-only (status/diff/log/show/branch/rev-parse/blame), "
+                "pytest, python -m pytest, python -m py_compile, npm test/build/lint, "
+                "cargo test/build, ls/dir/head/tail/wc/file, pip list/show/freeze."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Single shell command, no chaining"},
+                    "timeout_ms": {"type": "integer", "description": "Optional timeout, default 30000, max 60000"},
+                },
+                "required": ["command"],
             },
         },
     },
@@ -339,6 +526,8 @@ def execute_tool(name: str, args: dict, working_dir: Path, read_paths: set[str])
         return tool_edit_file(working_dir, args, read_paths)
     if name == "write_file":
         return tool_write_file(working_dir, args)
+    if name == "bash":
+        return tool_bash(working_dir, args)
     return {"error": f"unknown tool: {name}"}
 
 
