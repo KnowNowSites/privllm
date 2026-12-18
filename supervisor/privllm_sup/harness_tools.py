@@ -10,7 +10,23 @@ MAX_READ_LINES = 200
 MAX_SEARCH_MATCHES = 50
 MAX_RESULT_CHARS = 2000  # tool result truncation before sending to model
 _EXCLUDE_DIRS = {".venv", ".git", "node_modules", "__pycache__", "target", "build", "dist"}
+_DENY_DIR_PARTS = {".git", ".hg", ".svn", "node_modules", ".venv"}
+_DENY_FILE_PATTERNS = [
+    ".env", ".env.", "id_rsa", "id_ed25519", "id_dsa", ".pem", ".key",
+    "secret", "credentials", "password", "token",
+]
 
+
+def _is_denied(resolved: Path) -> str | None:
+    """Return a reason string if the path should not be written, else None."""
+    name_lower = resolved.name.lower()
+    for part in _DENY_DIR_PARTS:
+        if part in [p.lower() for p in resolved.parts]:
+            return f"path inside denied directory '{part}'"
+    for pat in _DENY_FILE_PATTERNS:
+        if pat in name_lower or name_lower.startswith(pat):
+            return f"filename matches deny pattern '{pat}'"
+    return None
 
 TOOL_SCHEMAS = [
     {
@@ -45,8 +61,48 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "Replace exactly one occurrence of old_str with new_str in an existing file. Requires old_str to match exactly once. File must have been read in this session first.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_str": {"type": "string", "description": "Exact existing text, must be unique in file"},
+                    "new_str": {"type": "string", "description": "Replacement text"},
+                },
+                "required": ["path", "old_str", "new_str"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Create a NEW file. Refuses if path exists — use edit_file for existing files.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
 ]
 
+def _atomic_write(path: Path, content: str) -> None:
+    """Write via temp file + rename. Prevents partial writes."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    try:
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 def _safe_path(working_dir: Path, rel_path: str) -> Path | None:
     """Resolve rel_path within working_dir. Reject traversal, symlink escapes, absolute paths."""
@@ -102,6 +158,101 @@ def tool_read_file(working_dir: Path, args: dict) -> dict:
         "truncated": offset + limit < total,
     }
 
+def tool_write_file(working_dir: Path, args: dict) -> dict:
+    path_arg = args.get("path", "")
+    content = args.get("content", "")
+    if not path_arg:
+        return {"error": "path required"}
+
+    resolved = _safe_path(working_dir, path_arg)
+    if resolved is None:
+        return {"error": f"path '{path_arg}' is outside working directory or invalid"}
+    if resolved.exists():
+        return {
+            "error": f"file exists: {path_arg}. Use edit_file for existing files; "
+                     f"write_file is for new files only."
+        }
+    denied = _is_denied(resolved)
+    if denied:
+        return {"error": f"cannot write '{path_arg}': {denied}"}
+
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _atomic_write(resolved, content)
+    except Exception as e:
+        return {"error": f"write failed: {e}"}
+
+    return {
+        "path": path_arg,
+        "bytes_written": len(content.encode("utf-8")),
+        "lines_written": content.count("\n") + 1,
+    }
+
+def tool_edit_file(working_dir: Path, args: dict, read_paths: set[str]) -> dict:
+    path_arg = args.get("path", "")
+    old_str = args.get("old_str", "")
+    new_str = args.get("new_str", "")
+
+    if not path_arg:
+        return {"error": "path required"}
+    if not old_str:
+        return {"error": "old_str required"}
+
+    resolved = _safe_path(working_dir, path_arg)
+    if resolved is None:
+        return {"error": f"path '{path_arg}' is outside working directory or invalid"}
+    if not resolved.is_file():
+        return {"error": f"file not found: {path_arg}"}
+    denied = _is_denied(resolved)
+    if denied:
+        return {"error": f"cannot edit '{path_arg}': {denied}"}
+
+    # READ TRACKING — must have been read this session
+    norm = str(resolved.relative_to(working_dir.resolve()))
+    if norm not in read_paths:
+        return {
+            "error": f"refusing to edit unread file '{path_arg}'. "
+                     f"Call read_file on this path first."
+        }
+
+    try:
+        original = resolved.read_text(encoding="utf-8", errors="replace")
+    except Exception as e:
+        return {"error": f"read failed: {e}"}
+
+    count = original.count(old_str)
+    if count == 0:
+        return {
+            "error": f"old_str not found in {path_arg}. "
+                     f"Read the file again to get exact current content."
+        }
+    if count > 1:
+        return {
+            "error": f"old_str matches {count} times in {path_arg}. "
+                     f"Include more surrounding context to make it unique."
+        }
+
+    updated = original.replace(old_str, new_str, 1)
+
+    # Backup before first edit
+    bak = resolved.with_suffix(resolved.suffix + ".bak")
+    if not bak.exists():
+        try:
+            bak.write_text(original, encoding="utf-8")
+        except Exception:
+            pass  # non-fatal
+
+    try:
+        _atomic_write(resolved, updated)
+    except Exception as e:
+        return {"error": f"write failed: {e}"}
+
+    return {
+        "path": path_arg,
+        "old_str_len": len(old_str),
+        "new_str_len": len(new_str),
+        "backup": str(bak.name),
+    }
 
 def tool_search(working_dir: Path, args: dict) -> dict:
     pattern = args.get("pattern", "")
@@ -179,11 +330,15 @@ def tool_search(working_dir: Path, args: dict) -> dict:
     }
 
 
-def execute_tool(name: str, args: dict, working_dir: Path) -> dict:
+def execute_tool(name: str, args: dict, working_dir: Path, read_paths: set[str]) -> dict:
     if name == "read_file":
         return tool_read_file(working_dir, args)
     if name == "search":
         return tool_search(working_dir, args)
+    if name == "edit_file":
+        return tool_edit_file(working_dir, args, read_paths)
+    if name == "write_file":
+        return tool_write_file(working_dir, args)
     return {"error": f"unknown tool: {name}"}
 
 

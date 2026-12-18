@@ -35,3 +35,6 @@ __pycache__/
 
 # ---- Dev-mode SQLite database (installed app uses %LOCALAPPDATA%\PrivLLM\data\) ----
 /data/
+
+# ---- Harness edit backups ----
+*.bak

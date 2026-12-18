@@ -74,7 +74,9 @@ class ModelManager:
     # ---------- Model registry ----------
 
     def list_models(self) -> list[dict]:
-        """List models, grouping split GGUF parts into a single logical entry.
+        """Lists all GGUF models on disk.
+
+        List models, grouping split GGUF parts into a single logical entry.
 
         A file like ``foo-Q4_K_M-00001-of-00002.gguf`` plus its sibling
         ``...-00002-of-00002.gguf`` appears once under id ``foo-Q4_K_M``.
