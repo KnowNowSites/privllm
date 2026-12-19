@@ -16,6 +16,7 @@ import type {
   HfFileGroup,
 } from "./types";
 import { Modal } from "./Modal";
+import { HarnessChat } from "./HarnessChat";
 import { MarkdownMessage } from "./MarkdownMessage";
 
 // ============================================================
@@ -57,7 +58,7 @@ export default function App() {
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [telemetry, setTelemetry] = useState<any[]>([]);
 
-  const [sidebarTab, setSidebarTab] = useState<"chats" | "models" | "benchmarks">("chats");
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "models" | "benchmarks" | "code">("chats");
 
   const [conversations, setConversations] = useState<ConversationInfo[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -103,6 +104,7 @@ export default function App() {
   const [leaderboard, setLeaderboard] = useState<BenchmarkResult[]>([]);
   const [qualityLeaderboard, setQualityLeaderboard] = useState<QualityResult[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [activeHarnessSessionId, setActiveHarnessSessionId] = useState<string | null>(null);
 
   // ---------- Persistence ----------
 
@@ -613,13 +615,20 @@ export default function App() {
       {/* Left: Sidebar */}
       <aside style={{ borderRight: "1px solid #ddd", display: "flex", flexDirection: "column", background: "#fcfcfc" }}>
         <div style={{ display: "flex", borderBottom: "1px solid #ddd" }}>
-          <button onClick={() => setSidebarTab("chats")} style={{ flex: 1, padding: 10, background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Chats</button>
-          <button onClick={() => setSidebarTab("models")} style={{ flex: 1, padding: 10, background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Models</button>
-          <button onClick={() => setSidebarTab("benchmarks")} style={{ flex: 1, padding: 10, background: sidebarTab === "benchmarks" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "benchmarks" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 12 }}>Benchmarks</button>
+          <button onClick={() => setSidebarTab("chats")} style={{ flex: 1, padding: "10px 4px", background: sidebarTab === "chats" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "chats" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 11 }}>Chats</button>
+          <button onClick={() => setSidebarTab("models")} style={{ flex: 1, padding: "10px 4px", background: sidebarTab === "models" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "models" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 11 }}>Models</button>
+          <button onClick={() => setSidebarTab("benchmarks")} style={{ flex: 1, padding: "10px 4px", background: sidebarTab === "benchmarks" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "benchmarks" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 11 }}>Bench</button>
+          <button onClick={() => setSidebarTab("code")} style={{ flex: 1, padding: "10px 4px", background: sidebarTab === "code" ? "#fff" : "#eee", border: "none", borderBottom: sidebarTab === "code" ? "2px solid #036" : "none", cursor: "pointer", fontWeight: "bold", fontSize: 11 }}>Code</button>
         </div>
 
         <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
           {/* === CHATS === */}
+          {sidebarTab === "code" && (
+            <div style={{ fontSize: 12, color: "#666" }}>
+              <div style={{ marginBottom: 8, fontWeight: "bold" }}>Harness</div>
+              <div>Select a session in the main panel or click + New Session.</div>
+            </div>
+          )}
           {sidebarTab === "chats" && (
             <>
               <button onClick={handleNewChat} style={{ ...btnStyle, width: "100%", padding: 8, marginBottom: 12, background: "#eef", borderColor: "#ccf" }}>+ New Chat</button>
@@ -784,6 +793,15 @@ export default function App() {
 
       {/* Middle: Chat */}
       <main style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
+        {sidebarTab === "code" ? (
+          <HarnessChat
+            api={api}
+            models={models}
+            activeSessionId={activeHarnessSessionId}
+            onSessionChange={setActiveHarnessSessionId}
+          />
+        ) : (
+        <>
         <header style={{ borderBottom: "1px solid #ddd", padding: "10px 14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <strong>{activeModel ?? "No model selected"}</strong>
@@ -836,6 +854,8 @@ export default function App() {
             style={{ ...btnStyle, height: 40, padding: "0 20px", ...(streaming ? { background: "#c00", color: "#fff", borderColor: "#c00" } : {}) }}
           >{streaming ? "Stop" : "Send"}</button>
         </div>
+        </>
+        )}
       </main>
 
       {/* Right: Sensors */}

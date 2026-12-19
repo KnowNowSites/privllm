@@ -190,3 +190,43 @@ export interface HfFileGroup {
   total_size: number;
   complete: boolean;
 }
+
+export interface HarnessSessionInfo {
+  session_id: string;
+  model_id: string;
+  working_dir: string;
+  created_at: number;
+  updated_at?: number;
+  turns_used: number;
+  last_prompt_tokens: number;
+}
+
+export interface HarnessSessionStatus extends HarnessSessionInfo {
+  messages_count: number;
+  read_paths: string[];
+}
+
+export interface HarnessToolCall {
+  name: string;
+  args: Record<string, any>;
+  result_preview: string;
+}
+
+export interface HarnessDisplayMessage {
+  role: "user" | "assistant";
+  content: string;
+  tool_calls?: HarnessToolCall[];
+}
+
+export interface HarnessTurnResponse {
+  response?: string;
+  error?: string;
+  tool_calls: HarnessToolCall[];
+  turns?: number;
+  duration_s?: number;
+  total_prompt_tokens?: number;
+  last_prompt_tokens?: number;
+  context_tokens?: number;
+  context_limit?: number;
+  requires_compact?: boolean;
+}

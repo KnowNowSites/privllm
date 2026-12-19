@@ -789,6 +789,47 @@ def clear_benchmark(model_id: str) -> dict:
 
 _harness_sessions: dict[str, HarnessSession] = {}
 
+def _to_display_messages(raw: list[dict]) -> list[dict]:
+    """Convert raw session messages to UI-displayable format.
+
+    Drops system + tool-result messages (tool results get folded into
+    their parent assistant tool_calls as `result_preview`).
+    """
+    import json as _json
+    display: list[dict] = []
+    tool_results: dict[str, str] = {}
+    for m in raw:
+        if m.get("role") == "tool":
+            tid = m.get("tool_call_id", "")
+            content = m.get("content", "")
+            tool_results[tid] = content[:200]
+
+    for m in raw:
+        role = m.get("role")
+        if role == "system" or role == "tool":
+            continue
+        if role not in ("user", "assistant"):
+            continue
+        entry: dict = {"role": role, "content": m.get("content", "")}
+        if m.get("tool_calls"):
+            tcs = []
+            for tc in m["tool_calls"]:
+                fn = tc.get("function", {})
+                name = fn.get("name", "")
+                try:
+                    args = _json.loads(fn.get("arguments", "{}"))
+                except Exception:
+                    args = {}
+                tid = tc.get("id", "")
+                tcs.append({
+                    "name": name,
+                    "args": args,
+                    "result_preview": tool_results.get(tid, ""),
+                })
+            entry["tool_calls"] = tcs
+        display.append(entry)
+    return display
+
 
 @app.post("/harness/sessions", dependencies=[Depends(require_key)])
 async def harness_create_session(model_id: str, working_dir: str) -> dict:
@@ -939,6 +980,17 @@ def harness_session_status(session_id: str) -> dict:
         "read_paths": sorted(sess.read_paths),
     }
 
+@app.get("/harness/sessions/{session_id}/messages", dependencies=[Depends(require_key)])
+def harness_session_messages(session_id: str) -> dict:
+    sess = _harness_sessions.get(session_id)
+    if sess:
+        raw = sess.messages
+    else:
+        data = conv_store.load_harness_session(session_id)
+        if not data:
+            raise HTTPException(404, f"session not found: {session_id}")
+        raw = data["messages"]
+    return {"session_id": session_id, "messages": _to_display_messages(raw)}
 
 
 # ---------- Entrypoint ----------

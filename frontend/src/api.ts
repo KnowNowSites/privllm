@@ -11,6 +11,10 @@ import type {
   BenchmarkResult,
   QualityResult,
   HfFileGroup,
+  HarnessSessionInfo,
+  HarnessSessionStatus,
+  HarnessDisplayMessage,
+  HarnessTurnResponse,
 } from "./types";
 
 const BASE = "http://127.0.0.1:8079";
@@ -196,6 +200,73 @@ export class SupervisorApi {
   getQualityLeaderboard() {
     return this.req<{ leaderboard: QualityResult[] }>(
       "/admin/benchmarks/quality-leaderboard"
+    );
+  }
+
+  // --- Harness ---
+  createHarnessSession(modelId: string, workingDir: string) {
+    const params = new URLSearchParams({
+      model_id: modelId,
+      working_dir: workingDir,
+    });
+    return this.req<{ session_id: string; port: number; model_id: string }>(
+      `/harness/sessions?${params.toString()}`,
+      { method: "POST" }
+    );
+  }
+
+  listHarnessSessions() {
+    return this.req<{
+      active: HarnessSessionInfo[];
+      historical: HarnessSessionInfo[];
+    }>("/harness/sessions/all");
+  }
+
+  getHarnessStatus(sessionId: string) {
+    return this.req<HarnessSessionStatus>(
+      `/harness/sessions/${encodeURIComponent(sessionId)}/status`
+    );
+  }
+
+  getHarnessMessages(sessionId: string) {
+    return this.req<{
+      session_id: string;
+      messages: HarnessDisplayMessage[];
+    }>(`/harness/sessions/${encodeURIComponent(sessionId)}/messages`);
+  }
+
+  sendHarnessMessage(sessionId: string, message: string) {
+    const params = new URLSearchParams({ message });
+    return this.req<HarnessTurnResponse>(
+      `/harness/sessions/${encodeURIComponent(sessionId)}/turn?${params.toString()}`,
+      { method: "POST" }
+    );
+  }
+
+  compactHarnessSession(sessionId: string) {
+    return this.req<{
+      compacted: boolean;
+      messages_before?: number;
+      messages_after?: number;
+      summary_est_tokens?: number;
+      reason?: string;
+      error?: string;
+    }>(`/harness/sessions/${encodeURIComponent(sessionId)}/compact`, {
+      method: "POST",
+    });
+  }
+
+  resumeHarnessSession(sessionId: string) {
+    return this.req<{ session_id: string; status: string; port?: number }>(
+      `/harness/sessions/${encodeURIComponent(sessionId)}/resume`,
+      { method: "POST" }
+    );
+  }
+
+  closeHarnessSession(sessionId: string) {
+    return this.req<{ status: string; session_id: string }>(
+      `/harness/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
     );
   }
 
