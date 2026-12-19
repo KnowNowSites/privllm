@@ -803,10 +803,29 @@ async def harness_create_session(model_id: str, working_dir: str) -> dict:
         raise HTTPException(500, f"failed to start harness server: {e}")
     sid = str(_uuid.uuid4())
     sess = HarnessSession(
-        session_id=sid, model_id=model_id, working_dir=wd,
-        port=handle.port, server_id=handle.id,
+        session_id=sid,
+        model_id=model_id,
+        working_dir=wd,
+        port=handle.port,
+        server_id=handle.id,
+        save_fn=lambda s: conv_store.save_harness_session(
+            session_id=s.session_id,
+            model_id=s.model_id,
+            working_dir=str(s.working_dir),
+            created_at=s.created_at,
+            messages=s.messages,
+            read_paths=s.read_paths,
+            turns_used=s.turns_used,
+            last_prompt_tokens=s.last_prompt_tokens,
+        ),
     )
     _harness_sessions[sid] = sess
+    conv_store.save_harness_session(
+        session_id=sid, model_id=model_id, working_dir=str(wd),
+        created_at=sess.created_at, messages=sess.messages,
+        read_paths=sess.read_paths, turns_used=sess.turns_used,
+        last_prompt_tokens=sess.last_prompt_tokens,
+    )
     return {"session_id": sid, "port": handle.port, "model_id": model_id}
 
 
@@ -840,6 +859,87 @@ def harness_close_session(session_id: str) -> dict:
     except Exception:
         pass
     return {"status": "closed", "session_id": session_id}
+
+# ---------- list and resume ----------
+@app.get("/harness/sessions/all", dependencies=[Depends(require_key)])
+def harness_list_all_sessions() -> dict:
+    """Return both active (in-memory) and historical (DB) sessions."""
+    active = {sid for sid in _harness_sessions}
+    historical = conv_store.list_harness_sessions()
+    return {
+        "active": [s for s in historical if s["session_id"] in active],
+        "historical": [s for s in historical if s["session_id"] not in active],
+    }
+
+
+@app.post("/harness/sessions/{session_id}/resume", dependencies=[Depends(require_key)])
+async def harness_resume_session(session_id: str) -> dict:
+    # Already active in memory — just return info
+    if session_id in _harness_sessions:
+        s = _harness_sessions[session_id]
+        return {"session_id": session_id, "status": "already_active", "port": s.port}
+
+    # Load from SQLite
+    data = conv_store.load_harness_session(session_id)
+    if not data:
+        raise HTTPException(404, f"session not found: {session_id}")
+
+    # Respawn llama-server
+    try:
+        handle = manager.start(data["model_id"], threads=24, ctx=16384, harness=True)
+    except Exception as e:
+        raise HTTPException(500, f"failed to respawn harness server: {e}")
+
+    # Reconstruct the session — ALL 5 required args must be present
+    sess = HarnessSession(
+        session_id=session_id,
+        model_id=data["model_id"],
+        working_dir=Path(data["working_dir"]),
+        port=handle.port,
+        server_id=handle.id,
+        messages=data["messages"],
+        read_paths=data["read_paths"],
+        turns_used=data["turns_used"],
+        last_prompt_tokens=data["last_prompt_tokens"],
+        save_fn=lambda s: conv_store.save_harness_session(
+            session_id=s.session_id,
+            model_id=s.model_id,
+            working_dir=str(s.working_dir),
+            created_at=s.created_at,
+            messages=s.messages,
+            read_paths=s.read_paths,
+            turns_used=s.turns_used,
+            last_prompt_tokens=s.last_prompt_tokens,
+        ),
+    )
+    _harness_sessions[session_id] = sess
+    return {"session_id": session_id, "status": "resumed", "port": handle.port}
+
+# ---------- compaction endpoint + context-full guard---------
+@app.post("/harness/sessions/{session_id}/compact", dependencies=[Depends(require_key)])
+async def harness_compact(session_id: str) -> dict:
+    sess = _harness_sessions.get(session_id)
+    if not sess:
+        raise HTTPException(404, f"session not found: {session_id}")
+    return await sess.compact()
+
+# ---------- /harness/sessions/{id}/status endpoint---------
+@app.get("/harness/sessions/{session_id}/status", dependencies=[Depends(require_key)])
+def harness_session_status(session_id: str) -> dict:
+    sess = _harness_sessions.get(session_id)
+    if not sess:
+        raise HTTPException(404, f"session not found: {session_id}")
+    return {
+        "session_id": sess.session_id,
+        "model_id": sess.model_id,
+        "working_dir": str(sess.working_dir),
+        "turns_used": sess.turns_used,
+        "messages_count": len(sess.messages),
+        "last_prompt_tokens": sess.last_prompt_tokens,
+        "read_paths": sorted(sess.read_paths),
+    }
+
+
 
 # ---------- Entrypoint ----------
 

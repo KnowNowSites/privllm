@@ -44,11 +44,71 @@ class ConversationStore:
                     created_at REAL NOT NULL,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS harness_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    model_id TEXT NOT NULL,
+                    working_dir TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    messages_json TEXT NOT NULL,
+                    read_paths_json TEXT NOT NULL,
+                    turns_used INTEGER NOT NULL,
+                    last_prompt_tokens INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE INDEX IF NOT EXISTS idx_messages_conv
                     ON messages(conversation_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_conversations_updated
                     ON conversations(updated_at DESC);
             """)
+
+    def save_harness_session(
+        self,
+        session_id: str,
+        model_id: str,
+        working_dir: str,
+        created_at: float,
+        messages: list[dict],
+        read_paths: set[str],
+        turns_used: int,
+        last_prompt_tokens: int,
+    ) -> None:
+        import json
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO harness_sessions
+                   (session_id, model_id, working_dir, created_at, updated_at,
+                    messages_json, read_paths_json, turns_used, last_prompt_tokens)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    session_id, model_id, working_dir, created_at, now,
+                    json.dumps(messages), json.dumps(sorted(read_paths)),
+                    turns_used, last_prompt_tokens,
+                ),
+            )
+
+    def load_harness_session(self, session_id: str) -> Optional[dict]:
+        import json
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM harness_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["messages"] = json.loads(d.pop("messages_json"))
+            d["read_paths"] = set(json.loads(d.pop("read_paths_json")))
+            return d
+
+    def list_harness_sessions(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT session_id, model_id, working_dir, created_at, "
+                "updated_at, turns_used, last_prompt_tokens "
+                "FROM harness_sessions ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # ---------- CRUD ----------
 

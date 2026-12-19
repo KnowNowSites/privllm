@@ -46,4 +46,9 @@ def _summarize_args(tool: str, args: dict) -> dict:
         }
     if tool == "write_file":
         return {"path": args.get("path"), "content_len": len(args.get("content", ""))}
+    if tool == "bash":
+        return {
+            "command": args.get("command", "")[:80],
+            "timeout_ms": args.get("timeout_ms"),
+        }
     return {}
