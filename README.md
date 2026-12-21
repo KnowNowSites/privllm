@@ -7,27 +7,29 @@ no hidden egress.
 
 Built as an alternative to LM Studio and Ollama with a stronger security
 model and full source visibility. Includes **LIQE** — an automated hardware-
-aware model qualification engine — and an experimental **local coding agent
-harness** built on Qwen4-35B-A3B.
+aware model qualification engine — and a **local coding agent** (harness)
+built on Qwen4-35B-A3B with native desktop UI, CLI, and session persistence.
 
 ---
 
 ## What This Is
 
-- **Self-contained Windows installer** (`PrivLLM_0.1.0_x64-setup.exe`, ~45.8 MB)
-- **CPU-first inference** via `llama.cpp` (tested on i7-14700K: 17 tok/s on
-  Qwen2.5-7B, 34.7 tok/s on Qwen4-35B-A3B MoE)
+- **Self-contained Windows installer** (`PrivLLM_0.1.0_x64-setup.exe`, ~45.9 MB)
+- **CPU-first inference** via `llama.cpp` (i7-14700K: 17 tok/s on Qwen2.5-7B,
+  34.7 tok/s on Qwen4-35B-A3B MoE; 100.89 tok/s pp8192)
 - **Static model auditor** that scans GGUF chat templates for SSTI / RCE markers
-- **Windows Firewall containment** that blocks `llama-server.exe` from external network
-- **Windows Job Object sandbox** that prevents child-process spawning
+- **Windows Firewall containment** blocking `llama-server.exe` from external network
+- **Windows Job Object sandbox** preventing child-process spawning
 - **Real-time telemetry** with a kill switch that terminates any violating process
-- **Hugging Face model browser** (split-GGUF aware, mmproj-filtered) built into the UI
+- **Hugging Face model browser** (split-GGUF aware, mmproj-filtered)
 - **Multi-conversation history** persisted in SQLite with auto-titles
-- **LIQE v0.4** — automated performance + quality qualification (HumanEval,
-  GSM8K) with SHA-256 reproducibility and per-problem breakdown
+- **LIQE v0.4** — performance + quality qualification (HumanEval, GSM8K) with
+  SHA-256 reproducibility and per-problem breakdown
 - **Per-model lifecycle** — start/stop individual models, run several in parallel
-- **Harness v0 (preview)** — local coding agent loop (read_file + search) on
-  Qwen4-35B-A3B with a frozen 692-token prefix and 99.7% cache hit on warm turns
+- **Harness (local coding agent)** — 5 tools (read_file, search, edit_file,
+  write_file, bash) with read-tracking, unique-match edits, atomic writes,
+  bash metachar rejection, session persistence, compaction, CLI, and a native
+  **Code** tab in the desktop app
 - **OpenAI-compatible API** at `127.0.0.1:8079/v1/...`
 
 ---
@@ -49,6 +51,10 @@ harness** built on Qwen4-35B-A3B.
 | **v0.4.6** | Prevent double-start, make `un_audited` clickable |
 | **v0.4.7** | Per-model Stop button, mmproj filter, audit id fix, stall detector |
 | **v0.5.0-harness-v0** | Harness preview — agent loop + read_file + search |
+| **v0.5.0-harness-v1** | edit_file + write_file + read-tracking + audit log |
+| **v0.5.0-harness-v2** | bash tool with metachar rejection + allowlist |
+| **v0.5.0-harness-v3** | Session persistence + compaction + CLI |
+| **v0.5.0-harness-v4** | Native desktop UI (Code tab) |
 
 ---
 
@@ -61,14 +67,14 @@ Tauri + React (PrivLLM.exe, runs as admin)
         ▼
 PyInstaller sidecar (privllm-supervisor.exe, FastAPI)
         │
-        │ Spawns and manages (one per model)
+        │ Spawns and manages (one per model or harness session)
         ▼
 llama-server.exe (llama.cpp) — firewalled, job-sandboxed, telemetry-monitored
 ```
 
 Three processes, one installer. The supervisor is a child of Tauri; the model
-server is a child of the supervisor. Closing the app kills all three.
-Multiple models can run simultaneously on separate ports (8100+).
+server is a child of the supervisor. Closing the app kills all three. Multiple
+models can run simultaneously on separate ports (8100+).
 
 ---
 
@@ -93,9 +99,10 @@ C:\Dev\privllm\
 ├── models/                   .gguf files (dev copy)
 ├── logs/, audit/             Runtime state
 ├── .supervisor_key           API key (persists across restarts)
+├── privllm-code.cmd          CLI wrapper (calls venv python -m privllm_sup.cli)
 ├── supervisor/               Python backend
 │   ├── privllm_sup/
-│   │   ├── app.py            FastAPI endpoints (~1000 lines)
+│   │   ├── app.py            FastAPI endpoints (~1100 lines)
 │   │   ├── manager.py        Process supervisor + lifecycle (~500 lines)
 │   │   ├── auditor.py        GGUFStaticAuditor (SSTI scanner)
 │   │   ├── audit_store.py    SHA-256 keyed report store
@@ -104,7 +111,7 @@ C:\Dev\privllm\
 │   │   ├── job_object.py     Windows Job Object wrapper (ctypes)
 │   │   ├── downloader.py     HF URL downloader (magic-validated)
 │   │   ├── orphan_cleanup.py Startup orphan detection
-│   │   ├── conversations.py  SQLite conversation store
+│   │   ├── conversations.py  SQLite conversation + harness_sessions store
 │   │   ├── bench_store.py    SQLite benchmark store (perf + quality)
 │   │   ├── bench_perf.py     Performance test harness
 │   │   ├── bench_quality.py  HumanEval + GSM8K runner
@@ -112,15 +119,18 @@ C:\Dev\privllm\
 │   │   ├── benchmarks.py     Background orchestrator
 │   │   ├── data_humaneval.py HumanEval subset (5 problems)
 │   │   ├── data_gsm8k.py     GSM8K subset (10 problems)
-│   │   ├── harness_tools.py  Agent tools (read_file, search)
-│   │   └── harness_agent.py  Agent loop (HarnessSession, run_turn)
+│   │   ├── harness_tools.py  Agent tools + allowlists
+│   │   ├── harness_agent.py  HarnessSession, run_turn, compact
+│   │   ├── harness_permissions.py  Tool call audit log
+│   │   └── cli.py            Interactive REPL (python -m privllm_sup.cli)
 │   ├── tests/                pytest regression suite
 │   ├── requirements.txt
 │   ├── run_supervisor.py     PyInstaller entry point
 │   └── dist/                 Compiled privllm-supervisor.exe
 └── frontend/                 Tauri + React frontend
     ├── src/
-    │   ├── App.tsx           Main UI (~900 lines, 3 tabs)
+    │   ├── App.tsx           Main UI (~950 lines, 4 tabs)
+    │   ├── HarnessChat.tsx   Code tab component (~400 lines)
     │   ├── api.ts            SupervisorApi client
     │   ├── types.ts          Shared interfaces
     │   ├── Modal.tsx
@@ -178,7 +188,7 @@ npm run tauri build -- --bundles nsis
 ```
 
 Installer output: `frontend\src-tauri\target\release\bundle\nsis\PrivLLM_0.1.0_x64-setup.exe`
-(~45.8 MiB — includes bundled sandbox-python)
+(~45.9 MiB — includes bundled sandbox-python)
 
 ### Development mode
 
@@ -223,11 +233,12 @@ python -m privllm_sup.app
 ├── models\                .gguf files (single or split)
 ├── sandbox-python\        Python 3.12.4 embed (35 files, ~21 MB)
 ├── data\
-│   ├── conversations.db   SQLite conversation history (WAL)
+│   ├── conversations.db   SQLite conversation + harness_sessions history
 │   └── benchmarks.db      SQLite perf + quality benchmark results
 ├── logs\
 │   ├── sidecar_boot.log   Full Python stdout/stderr
-│   └── server-*.log
+│   ├── server-*.log
+│   └── harness_logs\{session_id}\tool_calls.jsonl  (content-free audit)
 ├── audit\audits.json      SHA-256-keyed audit reports
 └── .supervisor_key        API key
 ```
@@ -259,6 +270,52 @@ Coding benchmarks execute model-generated Python. `bench_sandbox.py` provides:
 - **Windows Job Object** — memory cap (default 512 MB), single-process tree, kill on close
 - **Hard timeout** (default 15s) — infinite loops killed
 - **GGUF magic validation** on downloads — HTML error pages rejected before rename
+
+### Harness tool safety (for the coding agent)
+
+The agent runs 5 tools against a working directory. Each tool has hard constraints
+enforced in `harness_tools.py` — not in the prompt. The model is told the rules,
+but the code enforces them regardless.
+
+**`read_file(path, offset?, limit?)`** — 200-line default, 1 MB size cap, path
+traversal blocked (must be inside working_dir), directory rejection, symlink
+escape blocked via realpath.
+
+**`search(pattern, path?, glob?)`** — pure Python (no `rg` dependency). Excludes
+`.venv`, `.git`, `node_modules`, `__pycache__`, `target`, `build`, `dist` — without
+these, a broad search would scan 5000+ dependency files before finding real code.
+Caps at 50 matches + 5000 files scanned.
+
+**`edit_file(path, old_str, new_str)`** — requires `old_str` to match **exactly
+once**; 0 or >1 matches → error, model must re-read. **Read-tracking** — the file
+must have been read in this session (`HarnessSession.read_paths` set). Atomic
+write via temp+rename. First edit creates `.bak` backup.
+
+**`write_file(path, content)`** — refuses if path exists (model must use
+`edit_file` for existing files). Atomic write.
+
+**`bash(command, timeout_ms?)`** — the highest-risk tool. Constraints:
+
+- **Metachar rejection** — `;`, `|`, `&`, `` ` ``, `$`, `>`, `<`, `%`, `^`,
+  `\n`, `\r` rejected outright. One command per call, no chaining/pipes/redirects.
+- **First-token allowlist** — `git`, `pytest`, `python`, `npm`, `cargo`, `pip`,
+  `ls`, `dir`, `head`, `tail`, `wc`, `file`, `find`, `grep`, `rg`, `pwd`, `make`,
+  `cmake`. Anything else → refused.
+- **Git subcommand split** — read-only auto-allowed (`status`, `diff`, `log`,
+  `show`, `branch`, `rev-parse`, `blame`, etc.); mutating refused (`commit`,
+  `push`, `reset`, `checkout`, `clean`, `rebase`, etc.)
+- **Python**: `-c` refused (arbitrary code execution). `-m` limited to
+  `pytest`, `unittest`, `py_compile`, `compileall`, `pip`. `pip install` refused.
+- **npm**: `test`, `list`, `view` safe; `install`, `init`, `publish` refused.
+- **30s timeout** (60s cap), **~500-token output cap**.
+
+**Deny lists (edit/write):** `.git/`, `.env*`, `*secret*`, `*key*`, `id_rsa`,
+`id_ed25519`, `id_dsa`, `*.pem`, `credentials`, `password`, `token` — never written.
+
+**Audit log:** every tool call is logged to
+`%LOCALAPPDATA%\PrivLLM\logs\harness_logs\{session_id}\tool_calls.jsonl` as a
+**content-free summary** (path, offset/limit, arg lengths — never file content or
+prompt text). Enables debugging without creating a new leak surface.
 
 ---
 
@@ -314,41 +371,125 @@ Each conversation is a row in `%LOCALAPPDATA%\PrivLLM\data\conversations.db`:
 
 ---
 
-## Harness v0 (preview) — Local Coding Agent
+## Harness — Local Coding Agent (v0.5.0-harness-v4)
 
-An agent loop on top of Qwen4-35B-A3B that lets the model call tools and
-iterate. **Currently supports `read_file` and `search` (safe tools only).**
+A Claude Code-style agent loop on top of Qwen4-35B-A3B with native desktop
+UI, CLI, session persistence, and compaction. All 5 tools are operational with
+full allowlist safety.
 
-**Endpoints:**
-- `POST /harness/sessions?model_id=X&working_dir=Y` — spawns llama-server with
-  harness flags, returns `session_id` + `port`
-- `POST /harness/sessions/{id}/turn?message=Z` — run agent loop on one user message
-- `GET /harness/sessions` — list active
-- `DELETE /harness/sessions/{id}` — stop llama-server
+### UI (Code tab in the desktop app)
 
-**Tools:**
-- `read_file(path, offset?, limit?)` — max 200 lines, 1 MB cap, path safety, dir rejection
-- `search(pattern, path?, glob?)` — pure Python (no `rg` dependency), excludes
-  `.venv`, `.git`, `node_modules`, `__pycache__`, `target`, `build`, `dist`
+Fourth sidebar tab next to Chats / Models / Benchmarks:
 
-**Verified run (6 turns, 61.66s, 3048 prompt tokens):**
+- **Session list** — active + historical (auto-refreshed every 5s)
+- **New Session** modal — model picker + working directory input
+- **Chat panel** — user messages, tool call rows (`⚙ name(args)` → `✓`/`✗`
+  collapsible result preview), assistant responses
+- **Session header** — model, turns used, context usage (`X.XK / 16K ctx`),
+  Compact / Close / back buttons
+- **Loading state** — "⏳ Running... (Xs elapsed)" during multi-turn loops
+- **Resume** — click a historical session → spawns llama-server (~30s) → full
+  message history restored from DB
+
+### CLI (headless or scripting)
+
+```powershell
+# From supervisor/ with venv active, or via privllm-code.cmd from C:\Dev\privllm
+python -m privllm_sup.cli                          # new session in cwd
+python -m privllm_sup.cli --model Qwen4-35B-A3B-UD-Q4_K_M --dir C:/Dev/privllm
+python -m privllm_sup.cli resume <session_id>      # resume from DB
+python -m privllm_sup.cli <session_id>             # bare-id form also works
+```
+
+Slash commands:
 
 ```
-Turn 1: search("class ModelManager")     → 1 match at manager.py:48
-Turn 2-4: read_file(manager.py, 3 chunks) → full class body
-Turn 5: search("^\s+def ", path=manager.py) → verified 14 methods
-Turn 6: Final answer — correct file, line 48, 14 methods
+/help       list commands
+/status     session stats (id, model, turns, context, read_paths)
+/compact    summarize oldest turns → reduce context
+/tools      list available tools (read_file search edit_file write_file bash)
+/model      show current model
+/quit       exit (also /exit, /q)
 ```
 
-**Design constraints committed:**
-- Frozen prefix: 692 tokens (system prompt + 5 tools) → 6.6s cold, 0 warm
-- Conversation space: ~15,700 tokens at `-c 16384`
-- Compaction trigger: turn ~12–14 or `token_count > 14,500`
-- `bash` metachar rejection: `;`, `&&`, `||`, `|`, `` ` ``, `$(`, `>`, `<`, `&`
-- One thinking mode per session (`--no-reasoning-preserve` + `enable_thinking: false`)
+### Session state
 
-**Roadmap:** Task 34 (edit_file + write_file + permissions), Task 35 (bash),
-Task 36 (compaction + streaming + CLI), Task 37 (frontend harness UI).
+- `messages` — conversation history (system + user + assistant + tool results)
+- `read_paths` — files read this session; required before `edit_file` on any file
+- `turns_used` — total LLM round-trips across session lifetime
+- `last_prompt_tokens` — cache_n + prompt_n from the most recent turn
+- `total_prompt_tokens` — cumulative prompt tokens processed
+
+### Compaction
+
+When `last_prompt_tokens > 14500`, `run_turn` refuses with:
+
+```json
+{"error": "Context window nearly full. Run /compact before continuing.",
+ "context_tokens": 14789, "requires_compact": true}
+```
+
+Compaction (`POST /harness/sessions/{id}/compact`) sends the oldest messages
+to the model with a summarization prompt, replaces them with a compact summary,
+keeps the last 4 messages verbatim, resets `last_prompt_tokens` to 0. Persists
+the compacted state to the DB.
+
+### Persistence
+
+`conversations.db` has a `harness_sessions` table:
+
+```sql
+CREATE TABLE harness_sessions (
+    session_id TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    working_dir TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    messages_json TEXT NOT NULL,
+    read_paths_json TEXT NOT NULL,
+    turns_used INTEGER NOT NULL,
+    last_prompt_tokens INTEGER NOT NULL DEFAULT 0
+);
+```
+
+Every turn calls `save_fn` — the session is persisted after each response.
+Sessions survive sidecar restarts; `GET /harness/sessions/all` lists both
+in-memory active sessions and DB historical ones.
+
+### Design constraints (measured, not guessed)
+
+- **Frozen prefix**: 692 tokens (system prompt + 5 tool schemas) → ~6.6s cold, 0 warm
+- **Conversation space**: ~15,700 tokens at `-c 16384`
+- **Warm turn**: 600 prefill @ 92.46 tok/s (6.5s) + 300 gen @ 18.55 tok/s (16.2s) ≈ 23s
+- **Tool-call turn**: ~10s (40–80 token generation)
+- **Compaction trigger**: turn ~12–14 or `last_prompt_tokens > 14500`
+- **Max turns per request**: 12 (`MAX_TURNS` guard)
+- **Context guard**: refuses turn at 14500 tokens; resets after compaction
+- **`-np 1`** required for deterministic cache hit (single slot)
+- **`--no-reasoning-preserve`** required (prevents thinking-token accumulation)
+- **`enable_thinking: false`** per request for interactive turns
+
+### Verified end-to-end (Task 37 tests)
+
+```
+Create session (Qwen4) → 30s llama load →
+User: "Use the bash tool to run git status" →
+  ⚙ bash(command="git status") ✓
+  [2 turns, 22.7s, ctx+1408]
+  Assistant reports 4 modified + 2 untracked files →
+  /compact → 29 → 7 messages (~250 summary tokens) →
+  /quit → sidecar restart → resume <id> →
+  full history restored from DB →
+  Model remembers previous git status without re-running
+```
+
+### Roadmap (post-v4)
+
+- **Streaming** — SSE endpoint on `/turn` so tokens appear as generated (~2s TTFT
+  perceived instead of ~20s block). Task 38.
+- **Permission prompts** — modal for `bash` (mutating) and `write_file`.
+  Currently allowlist auto-allows safe commands and refuses dangerous ones. Task 39.
+- **Diff view** — visual old→new diff for `edit_file` tool calls. Task 40.
 
 ---
 
@@ -393,11 +534,15 @@ All endpoints at `http://127.0.0.1:8079`. All except `/health` require
 - `GET /admin/benchmarks/quality/{model_id}`
 - `GET /admin/benchmarks/quality-leaderboard`
 
-### Harness (preview)
-- `POST /harness/sessions?model_id=&working_dir=`
-- `POST /harness/sessions/{id}/turn?message=`
-- `GET /harness/sessions`
-- `DELETE /harness/sessions/{id}`
+### Harness
+- `POST /harness/sessions?model_id=&working_dir=` — spawn harness server, return `session_id` + `port`
+- `GET /harness/sessions/all` — active + historical lists
+- `GET /harness/sessions/{id}/status` — stats (turns, messages, context, read_paths)
+- `GET /harness/sessions/{id}/messages` — display-formatted history (drops system/tool, folds results into tool_calls)
+- `POST /harness/sessions/{id}/turn?message=` — run agent loop on one user message
+- `POST /harness/sessions/{id}/compact` — LLM summarization of oldest turns
+- `POST /harness/sessions/{id}/resume` — reload from DB, respawn llama-server (~30s)
+- `DELETE /harness/sessions/{id}` — stop llama-server (DB row kept for historical)
 
 ### Isolation / containment
 - `GET /admin/isolation/status`
@@ -487,6 +632,45 @@ in the sidecar log: it should contain `-np 1 --no-reasoning-preserve --jinja`.
 ### Cache hits depend on slot LRU (inconsistent timing)
 Default `-np 4` creates 4 slots each with own KV cache. Prefix could land cold.
 **Fix:** Always launch harness servers with `-np 1`.
+
+### bash tool refuses a legitimate command
+Metachar rejection (`; | & \` \$ > < % ^`) blocks anything with pipes or
+chaining. Use command flags instead — e.g. `git log -20` not `git log | head -20`,
+`pytest -q` not `pytest && echo done`. Allowed executables: git (read-only),
+pytest, python (-m pytest), npm test/build/lint, cargo test/build, ls/dir/head/
+tail/wc/file, pip list/show/freeze. `git commit` and other mutating git
+subcommands are refused. `python -c` is refused (arbitrary code).
+
+### resume syntax error in CLI
+`python -m privllm_sup.cli resume <id>` failed pre-v3 with "unrecognized
+arguments". Fixed in v3: the CLI accepts both bare `<id>` and `resume <id>`
+forms. If you see the error, your CLI script is stale — re-pull the repo.
+
+### edit_file refuses to edit a file
+Two possibilities:
+- "refusing to edit unread file" — must `read_file` the path first this session
+- "old_str not found" or "old_str matches N times" — read the file again to get
+  exact current content, or provide more surrounding context for uniqueness
+
+### write_file refuses "file exists"
+By design. `write_file` is for creating new files. Use `edit_file` for existing
+files.
+
+### pytest not found in bash tool
+The bash subprocess uses the base Python (`C:\Program Files\Python312\python.exe`),
+not the venv. `pytest` is installed in `.venv` only. Install pytest into the
+base Python (`pip install pytest` once) or accept that pytest isn't runnable
+from the harness on this machine.
+
+### Context nearly full
+Turn refused with `requires_compact: true` at ~14500 tokens. Click **Compact**
+in the UI header or run `/compact` in the CLI. After compaction,
+`last_prompt_tokens` resets to 0 and the session continues.
+
+### Stop All before creating a harness session
+One model instance per model_id at a time. If a chat model is running on the
+Models tab, stop it before starting a harness session for the same model,
+otherwise llama-server will fail to bind.
 
 ---
 
