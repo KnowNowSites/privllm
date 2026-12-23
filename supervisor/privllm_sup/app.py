@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re as _re
 import uuid as _uuid
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -25,7 +26,7 @@ from .conversations import ConversationStore
 from .bench_store import BenchmarkStore
 from .benchmarks import BenchmarkOrchestrator
 from fastapi.middleware.cors import CORSMiddleware
-from .harness_agent import HarnessSession
+from .harness_agent import HarnessSession, probe_server_ctx
 
 # Windows asyncio emits spurious ConnectionResetError tracebacks when a client
 # closes a stream abruptly (WinError 10054). These are cosmetic — silence them.
@@ -789,6 +790,10 @@ def clear_benchmark(model_id: str) -> dict:
 
 _harness_sessions: dict[str, HarnessSession] = {}
 
+# Requested -c for harness spawns. Used only as a fallback when probe_server_ctx
+# cannot reach the running llama-server. Must match the -c passed to manager.start.
+HARNESS_CTX = 32768
+
 def _to_display_messages(raw: list[dict]) -> list[dict]:
     """Convert raw session messages to UI-displayable format.
 
@@ -839,9 +844,14 @@ async def harness_create_session(model_id: str, working_dir: str) -> dict:
     if not wd.exists() or not wd.is_dir():
         raise HTTPException(400, f"working_dir does not exist: {working_dir}")
     try:
-        handle = manager.start(model_id, threads=24, ctx=16384, harness=True)
+        handle = manager.start(model_id, threads=24, ctx=HARNESS_CTX, harness=True)
     except Exception as e:
         raise HTTPException(500, f"failed to start harness server: {e}")
+
+    # Ask the running llama-server what context it actually allocated.
+    probed = await probe_server_ctx(handle.port)
+    server_ctx = probed or HARNESS_CTX
+
     sid = str(_uuid.uuid4())
     sess = HarnessSession(
         session_id=sid,
@@ -849,6 +859,7 @@ async def harness_create_session(model_id: str, working_dir: str) -> dict:
         working_dir=wd,
         port=handle.port,
         server_id=handle.id,
+        server_ctx=server_ctx,
         save_fn=lambda s: conv_store.save_harness_session(
             session_id=s.session_id,
             model_id=s.model_id,
@@ -858,6 +869,8 @@ async def harness_create_session(model_id: str, working_dir: str) -> dict:
             read_paths=s.read_paths,
             turns_used=s.turns_used,
             last_prompt_tokens=s.last_prompt_tokens,
+            context_limit=s.context_limit,
+            server_ctx=s.server_ctx,
         ),
     )
     _harness_sessions[sid] = sess
@@ -866,8 +879,16 @@ async def harness_create_session(model_id: str, working_dir: str) -> dict:
         created_at=sess.created_at, messages=sess.messages,
         read_paths=sess.read_paths, turns_used=sess.turns_used,
         last_prompt_tokens=sess.last_prompt_tokens,
+        context_limit=sess.context_limit,
+        server_ctx=sess.server_ctx,
     )
-    return {"session_id": sid, "port": handle.port, "model_id": model_id}
+    return {
+        "session_id": sid,
+        "port": handle.port,
+        "model_id": model_id,
+        "server_ctx": sess.server_ctx,
+        "context_limit": sess.context_limit,
+    }
 
 
 @app.post("/harness/sessions/{session_id}/turn", dependencies=[Depends(require_key)])
@@ -915,10 +936,22 @@ def harness_list_all_sessions() -> dict:
 
 @app.post("/harness/sessions/{session_id}/resume", dependencies=[Depends(require_key)])
 async def harness_resume_session(session_id: str) -> dict:
-    # Already active in memory — just return info
+    # Already active in memory — re-probe in case the server was restarted.
     if session_id in _harness_sessions:
         s = _harness_sessions[session_id]
-        return {"session_id": session_id, "status": "already_active", "port": s.port}
+        probed = await probe_server_ctx(s.port)
+        if probed:
+            s.server_ctx = probed
+            if s.context_limit > s.server_ctx:
+                s.context_limit = s.server_ctx
+            s._save()
+        return {
+            "session_id": session_id,
+            "status": "already_active",
+            "port": s.port,
+            "server_ctx": s.server_ctx,
+            "context_limit": s.context_limit,
+        }
 
     # Load from SQLite
     data = conv_store.load_harness_session(session_id)
@@ -927,11 +960,16 @@ async def harness_resume_session(session_id: str) -> dict:
 
     # Respawn llama-server
     try:
-        handle = manager.start(data["model_id"], threads=24, ctx=16384, harness=True)
+        handle = manager.start(data["model_id"], threads=24, ctx=HARNESS_CTX, harness=True)
     except Exception as e:
         raise HTTPException(500, f"failed to respawn harness server: {e}")
 
-    # Reconstruct the session — ALL 5 required args must be present
+    # The running server may have a different -c than when the session was saved.
+    probed = await probe_server_ctx(handle.port)
+    server_ctx = probed or int(data.get("server_ctx") or HARNESS_CTX)
+    saved_limit = int(data.get("context_limit") or 8192)
+    context_limit = min(saved_limit, server_ctx)
+
     sess = HarnessSession(
         session_id=session_id,
         model_id=data["model_id"],
@@ -942,19 +980,32 @@ async def harness_resume_session(session_id: str) -> dict:
         read_paths=data["read_paths"],
         turns_used=data["turns_used"],
         last_prompt_tokens=data["last_prompt_tokens"],
+        server_ctx=server_ctx,
+        context_limit=context_limit,
+        created_at=data.get("created_at", time.time()) if "created_at" in data else None
+            or (await _now()),
         save_fn=lambda s: conv_store.save_harness_session(
             session_id=s.session_id,
             model_id=s.model_id,
             working_dir=str(s.working_dir),
-            created_at=s.created_at,
+            created_at=data.get("created_at") or time.time(),
             messages=s.messages,
             read_paths=s.read_paths,
             turns_used=s.turns_used,
             last_prompt_tokens=s.last_prompt_tokens,
+            context_limit=s.context_limit,
+            server_ctx=s.server_ctx,
         ),
     )
     _harness_sessions[session_id] = sess
-    return {"session_id": session_id, "status": "resumed", "port": handle.port}
+    sess._save()
+    return {
+        "session_id": session_id,
+        "status": "resumed",
+        "port": handle.port,
+        "server_ctx": sess.server_ctx,
+        "context_limit": sess.context_limit,
+    }
 
 # ---------- compaction endpoint + context-full guard---------
 @app.post("/harness/sessions/{session_id}/compact", dependencies=[Depends(require_key)])

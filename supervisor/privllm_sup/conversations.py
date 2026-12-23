@@ -53,13 +53,33 @@ class ConversationStore:
                     messages_json TEXT NOT NULL,
                     read_paths_json TEXT NOT NULL,
                     turns_used INTEGER NOT NULL,
-                    last_prompt_tokens INTEGER NOT NULL DEFAULT 0
+                    last_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    context_limit INTEGER NOT NULL DEFAULT 8192,
+                    server_ctx INTEGER NOT NULL DEFAULT 16384
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_conv
                     ON messages(conversation_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_conversations_updated
                     ON conversations(updated_at DESC);
             """)
+
+            # Migration: CREATE TABLE IF NOT EXISTS does not add columns to a
+            # table that already exists, so add them here if a pre-migration
+            # DB is present. Safe to run on every startup.
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(harness_sessions)")
+            }
+            if "context_limit" not in cols:
+                conn.execute(
+                    "ALTER TABLE harness_sessions "
+                    "ADD COLUMN context_limit INTEGER NOT NULL DEFAULT 8192"
+                )
+            if "server_ctx" not in cols:
+                conn.execute(
+                    "ALTER TABLE harness_sessions "
+                    "ADD COLUMN server_ctx INTEGER NOT NULL DEFAULT 16384"
+                )
 
     def save_harness_session(
         self,
@@ -71,6 +91,8 @@ class ConversationStore:
         read_paths: set[str],
         turns_used: int,
         last_prompt_tokens: int,
+        context_limit: int = 8192,
+        server_ctx: int = 16384,
     ) -> None:
         import json
         now = time.time()
@@ -78,12 +100,14 @@ class ConversationStore:
             conn.execute(
                 """INSERT OR REPLACE INTO harness_sessions
                    (session_id, model_id, working_dir, created_at, updated_at,
-                    messages_json, read_paths_json, turns_used, last_prompt_tokens)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    messages_json, read_paths_json, turns_used, last_prompt_tokens,
+                    context_limit, server_ctx)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id, model_id, working_dir, created_at, now,
                     json.dumps(messages), json.dumps(sorted(read_paths)),
                     turns_used, last_prompt_tokens,
+                    context_limit, server_ctx,
                 ),
             )
 
@@ -105,7 +129,8 @@ class ConversationStore:
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT session_id, model_id, working_dir, created_at, "
-                "updated_at, turns_used, last_prompt_tokens "
+                "updated_at, turns_used, last_prompt_tokens, "
+                "context_limit, server_ctx "
                 "FROM harness_sessions ORDER BY updated_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]

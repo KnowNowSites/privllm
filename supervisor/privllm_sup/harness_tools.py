@@ -10,7 +10,7 @@ from typing import Any
 
 MAX_READ_LINES = 200
 MAX_SEARCH_MATCHES = 50
-MAX_RESULT_CHARS = 2000  # tool result truncation before sending to model
+MAX_RESULT_CHARS = 4000  # tool result truncation before sending to model
 _EXCLUDE_DIRS = {".venv", ".git", "node_modules", "__pycache__", "target", "build", "dist"}
 _DENY_DIR_PARTS = {".git", ".hg", ".svn", "node_modules", ".venv"}
 _DENY_FILE_PATTERNS = [
@@ -279,6 +279,45 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": (
+                "List files and directories under a path. Excludes .git, .venv, "
+                "node_modules, __pycache__, target, build, dist. Returns a compact "
+                "tree, max 250 entries, depth 3. Use this once to map the repo "
+                "instead of running dir for each subdirectory."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path, default '.'"},
+                    "depth": {"type": "integer", "description": "Max depth, default 2, max 3"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "append_file",
+            "description": (
+                "Append content at the end of an existing file. The file must have "
+                "been read or created in this session first. Use this to build a "
+                "long file in sections — write_file for the first section, then "
+                "append_file for the rest. Never overwrites; only adds at end."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string", "description": "Text to append at end of file"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
 ]
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -345,7 +384,7 @@ def tool_read_file(working_dir: Path, args: dict) -> dict:
         "truncated": offset + limit < total,
     }
 
-def tool_write_file(working_dir: Path, args: dict) -> dict:
+def tool_write_file(working_dir: Path, args: dict, read_paths: set[str] = None) -> dict:
     path_arg = args.get("path", "")
     content = args.get("content", "")
     if not path_arg:
@@ -368,6 +407,15 @@ def tool_write_file(working_dir: Path, args: dict) -> dict:
         _atomic_write(resolved, content)
     except Exception as e:
         return {"error": f"write failed: {e}"}
+
+    # The session authored this content, so subsequent edit_file / append_file
+    # on the same path is allowed without a re-read.
+    if read_paths is not None:
+        try:
+            norm = str(resolved.relative_to(working_dir.resolve()))
+            read_paths.add(norm)
+        except Exception:
+            pass
 
     return {
         "path": path_arg,
@@ -516,6 +564,96 @@ def tool_search(working_dir: Path, args: dict) -> dict:
         "files_scanned": scanned,
     }
 
+def tool_list_dir(working_dir: Path, args: dict) -> dict:
+    """Compact directory tree. Excludes _EXCLUDE_DIRS. Max 250 entries, depth 3."""
+    path_arg = args.get("path", ".")
+    try:
+        depth = int(args.get("depth", 2))
+    except (TypeError, ValueError):
+        depth = 2
+    depth = max(1, min(3, depth))
+
+    resolved = _safe_path(working_dir, path_arg)
+    if resolved is None:
+        return {"error": f"path '{path_arg}' is outside working directory or invalid"}
+    if not resolved.exists():
+        return {"error": f"path not found: {path_arg}"}
+    if not resolved.is_dir():
+        return {"error": f"path '{path_arg}' is not a directory. Use read_file."}
+
+    entries: list[str] = []
+    MAX_ENTRIES = 250
+
+    def walk(p: Path, level: int) -> None:
+        if len(entries) >= MAX_ENTRIES:
+            return
+        try:
+            children = sorted(
+                p.iterdir(), key=lambda c: (c.is_file(), c.name.lower())
+            )
+        except Exception:
+            return
+        for child in children:
+            if len(entries) >= MAX_ENTRIES:
+                return
+            if child.name in _EXCLUDE_DIRS:
+                continue
+            try:
+                rel = child.relative_to(working_dir).as_posix()
+            except ValueError:
+                continue
+            entries.append(rel + ("/" if child.is_dir() else ""))
+            if child.is_dir() and level < depth:
+                walk(child, level + 1)
+
+    walk(resolved, 1)
+    return {
+        "path": path_arg,
+        "depth": depth,
+        "entries": entries,
+        "count": len(entries),
+        "truncated": len(entries) >= MAX_ENTRIES,
+    }
+
+
+def tool_append_file(working_dir: Path, args: dict, read_paths: set[str]) -> dict:
+    """Append text at the end of an existing file the session has seen."""
+    path_arg = args.get("path", "")
+    content = args.get("content", "")
+    if not path_arg:
+        return {"error": "path required"}
+    if not content:
+        return {"error": "content required"}
+
+    resolved = _safe_path(working_dir, path_arg)
+    if resolved is None:
+        return {"error": f"path '{path_arg}' is outside working directory or invalid"}
+    denied = _is_denied(resolved)
+    if denied:
+        return {"error": f"cannot append '{path_arg}': {denied}"}
+
+    norm = str(resolved.relative_to(working_dir.resolve()))
+    if norm not in read_paths:
+        return {
+            "error": f"refusing to append to unread file '{path_arg}'. "
+                     f"Call read_file or write_file on this path first."
+        }
+
+    if not resolved.exists():
+        return {"error": f"file not found: {path_arg}. Use write_file to create."}
+
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(resolved, "a", encoding="utf-8") as f:
+            f.write(content)
+    except Exception as e:
+        return {"error": f"append failed: {e}"}
+
+    return {
+        "path": path_arg,
+        "appended_chars": len(content),
+        "bytes_written": len(content.encode("utf-8")),
+    }
 
 def execute_tool(name: str, args: dict, working_dir: Path, read_paths: set[str]) -> dict:
     if name == "read_file":
@@ -525,7 +663,11 @@ def execute_tool(name: str, args: dict, working_dir: Path, read_paths: set[str])
     if name == "edit_file":
         return tool_edit_file(working_dir, args, read_paths)
     if name == "write_file":
-        return tool_write_file(working_dir, args)
+        return tool_write_file(working_dir, args, read_paths)
+    if name == "append_file":
+        return tool_append_file(working_dir, args, read_paths)
+    if name == "list_dir":
+        return tool_list_dir(working_dir, args)
     if name == "bash":
         return tool_bash(working_dir, args)
     return {"error": f"unknown tool: {name}"}
