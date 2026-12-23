@@ -1,0 +1,68 @@
+﻿Read .agents/skills/icm-architect/SKILL.md and follow its audit mode only.
+
+Do NOT migrate, move, rename, or delete any files yet.
+
+Audit the entire privllm repo and produce:
+1. A file-by-file classification: catalog / contract / factory / product / dead.
+2. A proposed migration map: current path -> proposed ICM path, grouped by stage.
+3. A list of the stable "references" (constraints, security invariants, build commands,
+   API contracts, architecture rules) that must be preserved verbatim.
+4. A list of the per-run "working artifacts" (logs, audits, build outputs, temp state)
+   that should live in output/ or be gitignored.
+5. Any file whose role is ambiguous — flag it, do not guess.
+
+Known context about this repo to use in your audit:
+
+CORE ARCHITECTURE (unchanged):
+- Three-process model: Tauri/React frontend (PrivLLM.exe), Python FastAPI
+  supervisor sidecar (privllm-supervisor.exe), llama-server.exe from llama.cpp.
+- Seven-layer security: audit gate, firewall rule, Job Object sandbox, loopback
+  binding (127.0.0.1), kill switch, plus the remaining layers.
+- Existing top-level dirs: bin/, models/, logs/, audit/, supervisor/, frontend/.
+- Build: PyInstaller --clean --noconfirm --onefile --console for supervisor;
+  npm run tauri build -- --bundles nsis for the frontend.
+- Runtime layout: %LOCALAPPDATA%\PrivLLM\ (PRIVLLM_HOME env var).
+- API binds 127.0.0.1:8079/v1/...
+- API reference includes conversations, benchmarks, and harness endpoints.
+
+HARNESS LAYER (new, v0.5.0-harness-v0 through v4):
+- 5-tool model: read_file, search, edit_file, write_file, bash.
+- Files: harness_tools.py (read_file, search — pure Python, no rg dep,
+  _EXCLUDE_DIRS filter, path safety, size cap, dir rejection),
+  harness_agent.py (HarnessSession, async run_turn loop, MAX_TURNS=12),
+  harness_permissions.py.
+- edit_file: unique-match requirement, rejects if file unread this session,
+  atomic write, .bak on first edit.
+- write_file: refuses existing paths, atomic write.
+- bash: ONE shell command only, metachar rejection (; | & \ $ > < % ^ \n \r),
+  first-token allowlist, subcommand checks, 30s timeout (60s cap),
+  ~500-token output cap.
+- HarnessChat.tsx (~400 lines) — 4th sidebar tab "Code", session list,
+  New Session modal, chat panel with tool-call rows, no streaming yet.
+- harness_sessions table in conversations.db — persistence, resume,
+  save_fn wired in create+resume endpoints.
+- Endpoints: POST /harness/sessions, POST /harness/sessions/{id}/turn,
+  POST /harness/sessions/{id}/resume, GET /harness/sessions,
+  GET /harness/sessions/all, GET /harness/sessions/{id}/status,
+  DELETE /harness/sessions/{id}.
+- CLI: privllm-code.cmd.
+- Spawn flags: llama-server with -c 16384 -t 24 -np 1
+  --no-reasoning-preserve --jinja.
+- Compaction supported.
+- New security invariants for the harness: bash metachar rejection + allowlist,
+  edit_file read-tracking, deny lists. These are STABLE references — do not
+  classify them as working artifacts.
+
+GOTCHAS documented in README (treat as stable references):
+- PRIVLLM_HOME, stale audit, split-GGUF, search exclusion, -np 1 cache
+  determinism, harness flags, bash refusal, resume syntax, edit_file refuses
+  unread, write_file exists, pytest not in base Python, context full,
+  Stop All before harness.
+
+Benchmarks (stable reference): Qwen4-35B-A3B 100% quality, 99.7% cache hit,
+692-token prefix, hard overflow error.
+
+Release history: v0.1.0 through v0.5.0-harness-v4 (git tags exist).
+
+Write the audit output to ICM_AUDIT.md at the repo root. Then stop and wait for
+my approval. Do NOT start migration.
