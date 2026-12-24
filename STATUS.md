@@ -16,7 +16,8 @@ Last verified: 2026-12-24. Read this first for "where are we / what next".
 - Done: Task 0.1 audit (`ICM_AUDIT.md`); Task 2 review; Task 3 (`AGENTS.md`, `supervisor/CONTEXT.md`, `frontend/CONTEXT.md`, `_archive/`, `_tools/`)
 - Gate B (README vs code): PASSED after docs commit
 - Gate C (walk test): round 1 FAILED (stale answer f); round 2 PASSED — (a)-(e) correct, (f) cites STATUS.md; 6 cosmetic gaps only
-- In progress: Task 4 — build 05_handoff/ (CONTEXT.md, build_manifest.py, verify_manifest.py, gate.py, output/HANDOFF.md, output/CONFORMANCE_TESTS.json, output/MANIFEST.json)
+- Task 4 DONE: 05_handoff/ built (CONTEXT.md, build_manifest.py, verify_manifest.py, gate.py, output/HANDOFF.md, output/CONFORMANCE_TESTS.json, output/MANIFEST.json); manifest 247 files; verify OK
+- In progress: Gate C round 3 — bootstrap test (fresh window: verify_manifest -> answer 12 conformance tests -> gate.py PASS)
 
 ## Next action (Task 4 — handoff stage)
 Build `05_handoff/`: `CONTEXT.md`, `build_manifest.py`, `verify_manifest.py`, `gate.py`, `output/{HANDOFF.md, MANIFEST.json, CONFORMANCE_TESTS.json}`.

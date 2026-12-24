@@ -31,7 +31,7 @@ If either fails: patch the workspace, rebuild manifest, re-run in a NEW window.
 
 Paste this into the fresh window:
 
-Fresh agent, no memory. Repo: C:\Dev\privllm. Read-only.
+Fresh agent, no memory. Repo: C:\Dev\privllm. Do not modify any file except 05_handoff/output/BOOTSTRAP_ANSWERS.json.
 
 1. Read AGENTS.md, then 05_handoff/output/HANDOFF.md.
 2. Run: python 05_handoff/verify_manifest.py — must print OK. If FAIL: stop and report drift.

@@ -37,13 +37,13 @@ Expect: `12 passed`. pytest is not available in base Python.
 ## Runtime data
 
 - Env var: `PRIVLLM_HOME`
-- Default: `%LOCALAPPDATA%\PrivLLM\` (layout in `README.md `## Runtime Layout`: bin/, models/, sandbox-python/, data/, logs/, audit/, .supervisor_key)
+- Default: `%LOCALAPPDATA%\PrivLLM\` (see `README.md` section "Runtime Layout": bin/, models/, sandbox-python/, data/, logs/, audit/, .supervisor_key)
 
 ## Stable References
 
 The following must **never** be modified without owner approval:
 
-- **Seven core security layers** — audit gate, firewall rule, Job Object sandbox, loopback binding, orphan cleanup, kill switch, audit trail — enumerated in `README.md `## Security Model — Seven Layers`.
+- **Seven core security layers** — audit gate, firewall rule, Job Object sandbox, loopback binding, orphan cleanup, kill switch, audit trail — enumerated in `README.md` section "Security Model — Seven Layers".
 - **API contract** — OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`) and all `/admin/*` routes as documented in `README.md`.
 - **Harness security invariants** — full list in `supervisor/CONTEXT.md` §Invariants and `supervisor/privllm_sup/harness_tools.py`: bash metachar rejection + first-token allowlist + git subcommand split + python/npm restrictions; edit_file read-tracking + unique-match + `.bak`; write_file refuses existing; deny lists; audit logging; 30s timeout / ~500-token output cap. Constants: `MAX_TURNS = 64`, `HARNESS_CTX = 32768`, `MAX_RESULT_CHARS = 4000`. Tools (7): read_file, search, list_dir, edit_file, write_file, append_file, bash.
 - **Containment layer** — Windows Firewall rules blocking `llama-server.exe` from external network access (`supervisor/privllm_sup/containment.py`).
