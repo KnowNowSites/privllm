@@ -1,6 +1,6 @@
 # PrivLLM ICM Audit
 
-**Date:** 2025-07-22  
+**Date:** 2026-12-23  
 **Mode:** Audit only — no files moved, renamed, or deleted.  
 **Scope:** Entire `C:\Dev\privllm\` repository tree.
 
@@ -237,6 +237,10 @@ These are the constraints, security invariants, build commands, API contracts, a
 - bash python: `-c` refused; `-m` limited to `pytest`, `unittest`, `py_compile`, `compileall`, `pip`; `pip install` refused.
 - bash npm: `test`, `list`, `view` safe; `install`, `init`, `publish` refused.
 - bash 30s timeout (60s cap), ~500-token output cap.
+- Tool set (7): read_file, search, list_dir, edit_file, write_file, append_file, bash.
+- MAX_TURNS = 64; HARNESS_CTX = 32768; MAX_RESULT_CHARS = 4000.
+- list_dir: path safety + _EXCLUDE_DIRS exclusions.
+- append_file: never overwrites; read-tracking required; atomic write.
 - edit_file: unique-match requirement, rejects if file unread this session, atomic write, `.bak` on first edit.
 - write_file: refuses existing paths, atomic write.
 - Deny lists (edit/write): `.git/`, `.env*`, `*secret*`, `*key*`, `id_rsa`, `id_ed25519`, `id_dsa`, `*.pem`, `credentials`, `password`, `token`.

@@ -26,8 +26,8 @@ built on Qwen4-35B-A3B with native desktop UI, CLI, and session persistence.
 - **LIQE v0.4** — performance + quality qualification (HumanEval, GSM8K) with
   SHA-256 reproducibility and per-problem breakdown
 - **Per-model lifecycle** — start/stop individual models, run several in parallel
-- **Harness (local coding agent)** — 5 tools (read_file, search, edit_file,
-  write_file, bash) with read-tracking, unique-match edits, atomic writes,
+- **Harness (local coding agent)** — 7 tools (read_file, search, list_dir, edit_file,
+  write_file, append_file, bash) with read-tracking, unique-match edits, atomic writes,
   bash metachar rejection, session persistence, compaction, CLI, and a native
   **Code** tab in the desktop app
 - **OpenAI-compatible API** at `127.0.0.1:8079/v1/...`
@@ -309,6 +309,14 @@ write via temp+rename. First edit creates `.bak` backup.
 - **npm**: `test`, `list`, `view` safe; `install`, `init`, `publish` refused.
 - **30s timeout** (60s cap), **~500-token output cap**.
 
+**`list_dir(path?, depth?)`** — directory listing under `working_dir`. Path safety
+and exclusion rules same as `search` (`_EXCLUDE_DIRS`: `.venv .git node_modules
+__pycache__ target build dist`).
+
+**`append_file(path, content)`** — appends to the end of an existing file; never
+overwrites. Same read-tracking rule as `edit_file` (must have read the file this
+session). Atomic write.
+
 **Deny lists (edit/write):** `.git/`, `.env*`, `*secret*`, `*key*`, `id_rsa`,
 `id_ed25519`, `id_dsa`, `*.pem`, `credentials`, `password`, `token` — never written.
 
@@ -357,7 +365,7 @@ at parameter count would download the wrong model.
 - Prefix cache hit: **1529/1533 tokens (99.7%)** on warm turn → 36× prefill speedup
 - System prompt + 5 tools + user message = **692 prompt tokens**
 - Overflow → **hard 400 error** (`exceed_context_size_error`) — no silent degradation
-- Harness config: `-c 16384 -t 24 -ngl 0 -np 1 --jinja --no-reasoning-preserve`
+- Harness config: `-c 32768 -t 24 -ngl 0 -np 1 --jinja --no-reasoning-preserve`
 
 ---
 
@@ -407,7 +415,7 @@ Slash commands:
 /help       list commands
 /status     session stats (id, model, turns, context, read_paths)
 /compact    summarize oldest turns → reduce context
-/tools      list available tools (read_file search edit_file write_file bash)
+/tools      list available tools (read_file search list_dir edit_file write_file append_file bash)
 /model      show current model
 /quit       exit (also /exit, /q)
 ```
@@ -459,11 +467,11 @@ in-memory active sessions and DB historical ones.
 ### Design constraints (measured, not guessed)
 
 - **Frozen prefix**: 692 tokens (system prompt + 5 tool schemas) → ~6.6s cold, 0 warm
-- **Conversation space**: ~15,700 tokens at `-c 16384`
+- **Conversation space**: ~31,500–32,000 tokens at `-c 32768`
 - **Warm turn**: 600 prefill @ 92.46 tok/s (6.5s) + 300 gen @ 18.55 tok/s (16.2s) ≈ 23s
 - **Tool-call turn**: ~10s (40–80 token generation)
 - **Compaction trigger**: turn ~12–14 or `last_prompt_tokens > 14500`
-- **Max turns per request**: 12 (`MAX_TURNS` guard)
+- **Max turns per request**: 64 (`MAX_TURNS` guard)
 - **Context guard**: refuses turn at 14500 tokens; resets after compaction
 - **`-np 1`** required for deterministic cache hit (single slot)
 - **`--no-reasoning-preserve`** required (prevents thinking-token accumulation)
