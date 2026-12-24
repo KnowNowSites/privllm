@@ -17,7 +17,9 @@ Last verified: 2026-12-24. Read this first for "where are we / what next".
 - Gate B (README vs code): PASSED after docs commit
 - Gate C (walk test): round 1 FAILED (stale answer f); round 2 PASSED — (a)-(e) correct, (f) cites STATUS.md; 6 cosmetic gaps only
 - Task 4 DONE: 05_handoff/ built (CONTEXT.md, build_manifest.py, verify_manifest.py, gate.py, output/HANDOFF.md, output/CONFORMANCE_TESTS.json, output/MANIFEST.json); manifest 247 files; verify OK
-- In progress: Gate C round 3 — bootstrap test (fresh window: verify_manifest -> answer 12 conformance tests -> gate.py PASS)
+- Gate C round 3 PASSED: fresh window answered all 12 conformance tests; BOOTSTRAP_ANSWERS.json verified externally — gate.py PASS (12/12).
+- System operational: bootstrap protocol = read AGENTS.md + HANDOFF.md -> verify_manifest -> answer CONFORMANCE_TESTS -> owner runs gate.py.
+- Protocol tightened: new agent must not create files other than BOOTSTRAP_ANSWERS.json; do not run pytest; if bash refuses gate.py, stop and report.
 
 ## Next action (Task 4 — handoff stage)
 Build `05_handoff/`: `CONTEXT.md`, `build_manifest.py`, `verify_manifest.py`, `gate.py`, `output/{HANDOFF.md, MANIFEST.json, CONFORMANCE_TESTS.json}`.

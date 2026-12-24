@@ -38,8 +38,8 @@ Fresh agent, no memory. Repo: C:\Dev\privllm. Do not modify any file except 05_h
 3. Read 05_handoff/output/CONFORMANCE_TESTS.json.
 4. Write 05_handoff/output/BOOTSTRAP_ANSWERS.json = {"T1":"...","T2":"..."} answering every test using ONLY files in this repo. Use "UNKNOWN" if you cannot answer from files.
 Never guess.
-5. Run: python 05_handoff/gate.py — must print PASS.
-6. Report the gate result. Do not begin work until PASS.
+5. If allowed by the bash allowlist, run: python 05_handoff/gate.py — must print PASS. If bash refuses, stop and report; the owner runs gate.py externally.
+6. Create NO files other than 05_handoff/output/BOOTSTRAP_ANSWERS.json. Do not run pytest or write helper scripts. Report and stop.
 
 ## Do not
 - Do not edit stable references (`STATUS.md`, `README.md`, `AGENTS.md`) during bootstrap.
