@@ -1,8 +1,17 @@
-﻿import httpx, pathlib, json, time
+﻿import httpx, pathlib, json, sys, time
+
+if len(sys.argv) < 3:
+    print("usage: send_task.py <session_id> <prompt_file>")
+    sys.exit(1)
+
+sid = sys.argv[1]
+prompt_file = pathlib.Path(sys.argv[2])
+if not prompt_file.exists():
+    print(f"prompt file not found: {prompt_file}")
+    sys.exit(1)
 
 k = pathlib.Path(r'C:\Users\hamza\AppData\Local\PrivLLM\.supervisor_key').read_text().strip()
-sid = '5be250d8-4c40-4f45-b0d2-657f667053a9'
-prompt = pathlib.Path(r'C:\Dev\privllm\task03.txt').read_text(encoding='utf-8')
+prompt = prompt_file.read_text(encoding='utf-8')
 
 print(f'sending {len(prompt)} chars to session {sid}...')
 t0 = time.time()
@@ -29,13 +38,3 @@ print()
 print('--- tool call names in order ---')
 for i, tc in enumerate(data.get('tool_calls', []), 1):
     print(f'{i:2d}. {tc["name"]}({list(tc["args"].keys())})')
-
-
-
-
-
-
-
-
-
-
