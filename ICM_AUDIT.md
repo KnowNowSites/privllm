@@ -3,6 +3,7 @@
 **Date:** 2026-12-23  
 **Mode:** Audit only — no files moved, renamed, or deleted.  
 **Scope:** Entire `C:\Dev\privllm\` repository tree.
+> **Status note (2026-12-24):** Point-in-time audit (2026-12-23). Current state is tracked in `STATUS.md`. Task 2/3 executed: `AGENTS.md` + `supervisor/CONTEXT.md` + `frontend/CONTEXT.md` created; superseded audits and `frontend/README.md` archived to `_archive/`; driver scripts moved to `_tools/`. The "Next step: Await approval" line at the bottom is superseded.
 
 ---
 
@@ -246,12 +247,14 @@ These are the constraints, security invariants, build commands, API contracts, a
 - Deny lists (edit/write): `.git/`, `.env*`, `*secret*`, `*key*`, `id_rsa`, `id_ed25519`, `id_dsa`, `*.pem`, `credentials`, `password`, `token`.
 - Audit log: every tool call logged to `%LOCALAPPDATA%\PrivLLM\logs\harness_logs\{session_id}\tool_calls.jsonl` as content-free summary.
 
-### Security invariants (core)
-- Windows Firewall containment blocking `llama-server.exe` from external network.
-- Windows Job Object sandbox preventing child-process spawning.
-- Loopback binding only (127.0.0.1).
-- Kill switch terminates any violating process.
-- GGUF static audit for SSTI/RCE markers.
+### Security invariants (core) — seven layers (match README §Security)
+1. Audit gate — GGUF static audit for SSTI/RCE markers in chat templates.
+2. Firewall rule — Windows Firewall containment blocking `llama-server.exe` from external network.
+3. Job Object sandbox — prevents child-process spawning.
+4. Loopback binding — 127.0.0.1 only.
+5. Orphan cleanup — startup scan eliminates stale processes.
+6. Kill switch — terminates any non-loopback connection (polled every 1s).
+7. Audit trail — `audit/audits.json` content-free execution log.
 
 ### Gotchas (from README)
 - PRIVLLM_HOME, stale audit, split-GGUF, search exclusion, `-np 1` cache determinism, harness flags, bash refusal, resume syntax, edit_file refuses unread, write_file exists, pytest not in base Python, context full, Stop All before harness.

@@ -38,3 +38,6 @@ These must never be modified without owner approval:
 - **Harness security** — `harness_tools.py` enforces bash metachar rejection, first-token allowlists, git subcommand splitting, python/npm restrictions, 30s timeout, ~500-token output cap, edit_file unique-match, write_file refuses existing paths, and deny-listed file patterns.
 - **Loopback binding** — API binds `127.0.0.1` only; never `0.0.0.0`.
 - **Kill switch** — must terminate any violating process immediately.
+## Check
+
+Run from `supervisor/` in the venv: `.venv\Scripts\Activate.ps1; pytest tests/` — expect `12 passed`.

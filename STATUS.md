@@ -1,0 +1,27 @@
+# STATUS — PrivLLM
+
+Last verified: 2026-12-24. Read this first for "where are we / what next".
+`ICM_AUDIT.md` is a point-in-time audit (2026-12-23) — not a status file.
+
+## Snapshot
+- Branch: main; latest tag: `v0.5.0-harness-v7-tools`
+- Latest commits: docs alignment (README + ICM_AUDIT) for harness v5 constants
+- Harness: 7 tools (read_file, search, list_dir, edit_file, write_file, append_file, bash)
+- Constants: `MAX_TURNS = 64`; `HARNESS_CTX = 32768`; `MAX_RESULT_CHARS = 4000`
+- Security: 7 core layers (README §Security) + harness invariants (`supervisor/CONTEXT.md` §Invariants)
+- Runtime data: `PRIVLLM_HOME`; default `%LOCALAPPDATA%\PrivLLM\`
+- Tests: from `supervisor/` in venv: `.venv\Scripts\Activate.ps1; pytest tests/` — expect `12 passed`
+
+## ICM migration state
+- Done: Task 0.1 audit (`ICM_AUDIT.md`); Task 2 review; Task 3 (`AGENTS.md`, `supervisor/CONTEXT.md`, `frontend/CONTEXT.md`, `_archive/`, `_tools/`)
+- Gate B (README vs code): PASSED after docs commit
+- Gate C (walk test): round 1 FAILED — answer (f) was stale because no status source existed; `STATUS.md` added to fix
+- In progress: Gate C round 2 — must pass before Task 4
+
+## Next action (Task 4 — handoff stage)
+Build `05_handoff/`: `CONTEXT.md`, `build_manifest.py`, `verify_manifest.py`, `gate.py`, `output/{HANDOFF.md, MANIFEST.json, CONFORMANCE_TESTS.json}`.
+Rule: the handoff bundle is a regenerable view; workspace files are the source of truth.
+
+## Do not
+- Do not move source; `README.md`, `requirements.txt`, `package.json` stay in place
+- Do not edit stable references without owner approval (see `AGENTS.md`)

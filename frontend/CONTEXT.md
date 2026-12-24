@@ -21,3 +21,6 @@ npm run tauri build -- --bundles nsis
 - Tauri capabilities: sidecar spawn only; no arbitrary shell.
 - Sidecar spawn: supervisor binary launched by Tauri at startup; lifecycle managed.
 - API client: all HTTP calls go through `src/api.ts`; no direct fetch elsewhere.
+## Check
+
+Run from `frontend/`: `npm run build` — expect exit 0.
