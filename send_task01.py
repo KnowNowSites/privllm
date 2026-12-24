@@ -1,8 +1,8 @@
 ﻿import httpx, pathlib, json, time
 
 k = pathlib.Path(r'C:\Users\hamza\AppData\Local\PrivLLM\.supervisor_key').read_text().strip()
-sid = '51b4a91b-a185-4b0d-a420-62c86b7b18f9'
-prompt = pathlib.Path(r'C:\Dev\privllm\task01.txt').read_text(encoding='utf-8')
+sid = '5be250d8-4c40-4f45-b0d2-657f667053a9'
+prompt = pathlib.Path(r'C:\Dev\privllm\task03.txt').read_text(encoding='utf-8')
 
 print(f'sending {len(prompt)} chars to session {sid}...')
 t0 = time.time()
@@ -29,6 +29,7 @@ print()
 print('--- tool call names in order ---')
 for i, tc in enumerate(data.get('tool_calls', []), 1):
     print(f'{i:2d}. {tc["name"]}({list(tc["args"].keys())})')
+
 
 
 

@@ -1,0 +1,48 @@
+﻿Read ICM_AUDIT.md (the current audit at repo root) and create ONLY these
+three new files. Do NOT modify any existing file. Do NOT attempt to move,
+rename, or delete any file — structural moves are handled separately by
+the human.
+
+1. Create `AGENTS.md` at the repo root. Purpose: routing/index only,
+   ~40-60 lines. Contents:
+   - One-line repo description
+   - Navigation section pointing to README.md (architecture, gotchas,
+     benchmarks, release history), supervisor/CONTEXT.md,
+     frontend/CONTEXT.md, .agents/skills/icm-architect/SKILL.md,
+     ICM_AUDIT.md
+   - Build section with the exact commands from the audit's stable
+     references (supervisor: PyInstaller; frontend: npm run tauri build;
+     tests: pytest from venv)
+   - Stable references section: short list of what must never be
+     modified without owner approval (API contract in README, harness
+     security invariants in harness_tools.py, containment/job_object
+     layers)
+
+2. Create `supervisor/CONTEXT.md`. Purpose: stage contract for the
+   Python backend, ~30-40 lines. Contents:
+   - Purpose (one paragraph)
+   - Entry points (app.py, run_supervisor.py, cli.py)
+   - Build command (PyInstaller)
+   - Test command (pytest from venv)
+   - Invariants (Bearer auth, containment, harness security)
+
+3. Create `frontend/CONTEXT.md`. Purpose: stage contract for the
+   Tauri+React frontend, ~30-40 lines. Contents:
+   - Purpose (one paragraph)
+   - Entry points (main.tsx, src-tauri/src/main.rs, HarnessChat.tsx
+     for the Code tab)
+   - Build command (npm run tauri build -- --bundles nsis)
+   - Invariants (Tauri capabilities, sidecar spawn, API client at
+     src/api.ts)
+
+Constraints:
+- Use write_file for each (new files; write_file refuses existing paths)
+- If any already exists, report and stop for that file — do not edit
+- Do NOT touch README.md, requirements.txt, package.json, manager.py.bak,
+  send_task01.py, task01.txt, make_bad_model.py, harness_*.py, any
+  source file, or any .md file other than the three above
+- Do NOT attempt archive moves or _archive directory creation
+- When the three files exist, report their sizes and stop — no further
+  verification
+
+Write only these three files. Then stop.
