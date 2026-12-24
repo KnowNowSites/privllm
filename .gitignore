@@ -38,3 +38,5 @@ __pycache__/
 
 # ---- Harness edit backups ----
 *.bak
+
+05_handoff/output/BOOTSTRAP_ANSWERS.json

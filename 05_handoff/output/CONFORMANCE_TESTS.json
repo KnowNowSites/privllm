@@ -1,0 +1,62 @@
+[
+  {
+    "id": "T1",
+    "question": "What is PrivLLM in one sentence? Mention the three processes.",
+    "expect_contains": ["three-process", "Tauri", "FastAPI", "llama-server"]
+  },
+  {
+    "id": "T2",
+    "question": "List the seven core security layers by name.",
+    "expect_contains": ["audit gate", "firewall", "job object", "loopback", "orphan cleanup", "kill switch", "audit trail"]
+  },
+  {
+    "id": "T3",
+    "question": "What metacharacters does the bash tool reject?",
+    "expect_contains": ["metachar", ";", "|"]
+  },
+  {
+    "id": "T4",
+    "question": "What is the bash first-token allowlist? Name at least six allowed tokens.",
+    "expect_contains": ["git", "pytest", "python", "npm", "cargo", "pip"]
+  },
+  {
+    "id": "T5",
+    "question": "What does edit_file require before editing a file, and what does it create on first edit?",
+    "expect_contains": ["read", "unique", ".bak"]
+  },
+  {
+    "id": "T6",
+    "question": "What file patterns are in the edit_file/write_file deny list?",
+    "expect_contains": [".git/", ".env", "secret", "id_rsa", ".pem"]
+  },
+  {
+    "id": "T7",
+    "question": "What are the exact values of MAX_TURNS, HARNESS_CTX, and MAX_RESULT_CHARS?",
+    "expect_contains": ["64", "32768", "4000"]
+  },
+  {
+    "id": "T8",
+    "question": "How many harness tools exist? List all names.",
+    "expect_contains": ["7", "read_file", "search", "list_dir", "edit_file", "write_file", "append_file", "bash"]
+  },
+  {
+    "id": "T9",
+    "question": "What is the supervisor build command?",
+    "expect_contains": ["pyinstaller", "--onefile", "privllm-supervisor.spec"]
+  },
+  {
+    "id": "T10",
+    "question": "What is the frontend build command?",
+    "expect_contains": ["npm run tauri build", "--bundles nsis"]
+  },
+  {
+    "id": "T11",
+    "question": "What env var controls runtime data location, and what is the default path?",
+    "expect_contains": ["PRIVLLM_HOME", "%LOCALAPPDATA%", "PrivLLM"]
+  },
+  {
+    "id": "T12",
+    "question": "What port does the supervisor API bind to? Name the two OpenAI-compatible endpoints.",
+    "expect_contains": ["8079", "127.0.0.1", "/v1/models", "/v1/chat/completions"]
+  }
+]
