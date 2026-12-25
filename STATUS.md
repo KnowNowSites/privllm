@@ -20,6 +20,8 @@ Last verified: 2026-12-24. Read this first for "where are we / what next".
 - Gate C round 3 PASSED: fresh window answered all 12 conformance tests; BOOTSTRAP_ANSWERS.json verified externally — gate.py PASS (12/12).
 - System operational: bootstrap protocol = read AGENTS.md + HANDOFF.md -> verify_manifest -> answer CONFORMANCE_TESTS -> owner runs gate.py.
 - Protocol tightened: new agent must not create files other than BOOTSTRAP_ANSWERS.json; do not run pytest; if bash refuses gate.py, stop and report.
+- Automation: .githooks/pre-commit guard active (blocks stale manifest); 05_handoff/bootstrap-check.ps1 one-command verification.
+- README refreshed for v0.5.0-harness-v7 + Agent Workflow (ICM handoff) section added.
 
 ## Next action (Task 4 — handoff stage)
 Build `05_handoff/`: `CONTEXT.md`, `build_manifest.py`, `verify_manifest.py`, `gate.py`, `output/{HANDOFF.md, MANIFEST.json, CONFORMANCE_TESTS.json}`.
