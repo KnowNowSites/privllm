@@ -1,10 +1,8 @@
 {
-  "commit": "04ad54cd655c74b6b48d4a707042eb719bfeb1e6",
+  "commit": "e14684238bcb240a4a3bcc72f3b9eefb670ee800",
   "generated_from_clean_tree": false,
   "dirty_files": [
-    "M  05_handoff/CONTEXT.md",
-    "A  05_handoff/bootstrap-check.ps1",
-    "M  AGENTS.md"
+    "M  README.md"
   ],
   "file_count": 250,
   "files": {
@@ -45,7 +43,7 @@
     "05_handoff/verify_manifest.py": "d0ce91080d2fba0ef3753246500fa4a96b916ecff9e34be4e1187ea20b289d36",
     "AGENTS.md": "225231c21ab936b1ce852c10eada80e6f826f8a8148e45c83197ae85aeff881e",
     "ICM_AUDIT.md": "440a71d5907aec2d271abbb89b1cbb28b5659adf01de58da732d92df58652069",
-    "README.md": "4897cd782e9cb9e2a5bf32b8f18af1b3f8cedd350640a5b28793d68e7a33ebad",
+    "README.md": "6ef3a18e52b629afb7ee498d78095db9cc5562af5446205d869fc49d06f70010",
     "STATUS.md": "76a8452b983ea9f3f0dfc632f0efcbde9aed903dce954d6284560ff4f1d608ac",
     "_archive/ICM_AUDIT_v1.md": "f575029fdca39c25237db58f2c2e5a0548f2f42add9e1458bc162e0d6389c81e",
     "_archive/ICM_AUDIT_v2.md": "62ab55b12ff7cb7e2fdf7d755cd5ad5efef88f6d65c07e8e09e722c827187bdc",

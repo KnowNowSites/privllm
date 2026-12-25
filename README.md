@@ -28,8 +28,8 @@ built on Qwen4-35B-A3B with native desktop UI, CLI, and session persistence.
 - **Per-model lifecycle** — start/stop individual models, run several in parallel
 - **Harness (local coding agent)** — 7 tools (read_file, search, list_dir, edit_file,
   write_file, append_file, bash) with read-tracking, unique-match edits, atomic writes,
-  bash metachar rejection, session persistence, compaction, CLI, and a native
-  **Code** tab in the desktop app
+  bash metachar rejection, elastic context, auto-continue, session persistence,
+  compaction, CLI, and a native **Code** tab in the desktop app
 - **OpenAI-compatible API** at `127.0.0.1:8079/v1/...`
 
 ---
@@ -55,6 +55,13 @@ built on Qwen4-35B-A3B with native desktop UI, CLI, and session persistence.
 | **v0.5.0-harness-v2** | bash tool with metachar rejection + allowlist |
 | **v0.5.0-harness-v3** | Session persistence + compaction + CLI |
 | **v0.5.0-harness-v4** | Native desktop UI (Code tab) |
+| **v0.5.0-harness-v5** | Reliability: probe_server_ctx, elastic context (8K→32K), auto-continue, write deadline, list_dir+append_file, MAX_TURNS=64, MAX_RESULT_CHARS=4000 |
+| **v0.5.0-harness-v6** | ICM contracts: AGENTS.md, supervisor/CONTEXT.md, frontend/CONTEXT.md; superseded audits archived |
+| **v0.5.0-harness-v7** | Driver scripts → `_tools/`; argv-driven |
+
+Post-v7 (untagged): ICM handoff infrastructure — `STATUS.md`, `ICM_AUDIT.md`,
+`05_handoff/` (manifest, conformance tests, gate, bootstrap-check.ps1),
+`.githooks/` pre-commit guard, `.agents/skills/icm-architect/`.
 
 ---
 
@@ -95,12 +102,21 @@ models can run simultaneously on separate ports (8100+).
 
 ```
 C:\Dev\privllm\
+├── AGENTS.md                 Routing map for a memoryless agent
+├── STATUS.md                 Canonical current state (edit after each task)
+├── ICM_AUDIT.md              Point-in-time file audit (2026-12-23)
+├── .githooks/                Pre-commit guard: blocks stale manifest
+├── .agents/skills/           Agent skill definitions (icm-architect)
+├── 05_handoff/               Handoff stage (manifest, conformance tests, gate)
+├── _archive/                 Superseded files (old audits, frontend README)
+├── _tools/                   Driver scripts and task prompts
 ├── bin/                      llama-server.exe + DLLs (dev copy)
 ├── models/                   .gguf files (dev copy)
 ├── logs/, audit/             Runtime state
 ├── .supervisor_key           API key (persists across restarts)
 ├── privllm-code.cmd          CLI wrapper (calls venv python -m privllm_sup.cli)
 ├── supervisor/               Python backend
+│   ├── CONTEXT.md            Stage contract (entry points, build, check, invariants)
 │   ├── privllm_sup/
 │   │   ├── app.py            FastAPI endpoints (~1100 lines)
 │   │   ├── manager.py        Process supervisor + lifecycle (~500 lines)
@@ -123,11 +139,14 @@ C:\Dev\privllm\
 │   │   ├── harness_agent.py  HarnessSession, run_turn, compact
 │   │   ├── harness_permissions.py  Tool call audit log
 │   │   └── cli.py            Interactive REPL (python -m privllm_sup.cli)
-│   ├── tests/                pytest regression suite
+│   ├── tests/                pytest regression suite (12 tests)
+│   ├── make_bad_model.py     Test fixture generator for bad models
 │   ├── requirements.txt
 │   ├── run_supervisor.py     PyInstaller entry point
+│   ├── privllm-supervisor.spec  PyInstaller build spec (tracked)
 │   └── dist/                 Compiled privllm-supervisor.exe
 └── frontend/                 Tauri + React frontend
+    ├── CONTEXT.md            Stage contract (entry points, build, check, invariants)
     ├── src/
     │   ├── App.tsx           Main UI (~950 lines, 4 tabs)
     │   ├── HarnessChat.tsx   Code tab component (~400 lines)
@@ -162,6 +181,10 @@ pip install pyinstaller==6.11.1 pytest==8.3.4
 # Frontend
 cd C:\Dev\privllm\frontend
 npm install
+
+# Git hooks (per clone — config lives in .git/config, not versioned)
+cd C:\Dev\privllm
+git config core.hooksPath .githooks
 ```
 
 ### Two-stage build
@@ -170,13 +193,18 @@ npm install
 
 ```powershell
 cd C:\Dev\privllm\supervisor
-Remove-Item -Recurse -Force .\build, .\dist, .\privllm-supervisor.spec -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force .\build, .\dist -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force .\privllm_sup\__pycache__ -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\pyinstaller" -ErrorAction SilentlyContinue
 .\.venv\Scripts\Activate.ps1
 python -m py_compile privllm_sup\manager.py
 python -m py_compile privllm_sup\app.py
-pyinstaller --clean --noconfirm --onefile --console --name privllm-supervisor --paths . --collect-all privllm_sup --hidden-import privllm_sup.bench_store --hidden-import privllm_sup.bench_perf --hidden-import privllm_sup.bench_quality --hidden-import privllm_sup.bench_sandbox --hidden-import privllm_sup.benchmarks --hidden-import privllm_sup.data_humaneval --hidden-import privllm_sup.data_gsm8k --collect-all fastapi --collect-all uvicorn --collect-all httpx --collect-all psutil run_supervisor.py
+
+# Primary build (uses the tracked privllm-supervisor.spec)
+pyinstaller --clean --noconfirm --onefile --console privllm-supervisor.spec
+
+# Only if the spec is missing or you added a hidden import, regenerate it first:
+# pyinstaller --clean --noconfirm --onefile --console --name privllm-supervisor --paths . --collect-all privllm_sup --hidden-import privllm_sup.bench_store --hidden-import privllm_sup.bench_perf --hidden-import privllm_sup.bench_quality --hidden-import privllm_sup.bench_sandbox --hidden-import privllm_sup.benchmarks --hidden-import privllm_sup.data_humaneval --hidden-import privllm_sup.data_gsm8k --collect-all fastapi --collect-all uvicorn --collect-all httpx --collect-all psutil run_supervisor.py
 ```
 
 **Stage 2 — Tauri installer (always run after Stage 1, or after any frontend/Rust change)**
@@ -242,7 +270,6 @@ python -m privllm_sup.app
 ├── audit\audits.json      SHA-256-keyed audit reports
 └── .supervisor_key        API key
 ```
-
 ---
 
 ## Security Model — Seven Layers
@@ -273,7 +300,7 @@ Coding benchmarks execute model-generated Python. `bench_sandbox.py` provides:
 
 ### Harness tool safety (for the coding agent)
 
-The agent runs 5 tools against a working directory. Each tool has hard constraints
+The agent runs 7 tools against a working directory. Each tool has hard constraints
 enforced in `harness_tools.py` — not in the prompt. The model is told the rules,
 but the code enforces them regardless.
 
@@ -311,7 +338,7 @@ write via temp+rename. First edit creates `.bak` backup.
 
 **`list_dir(path?, depth?)`** — directory listing under `working_dir`. Path safety
 and exclusion rules same as `search` (`_EXCLUDE_DIRS`: `.venv .git node_modules
-__pycache__ target build dist`).
+__pycache__ target build dist`). Max 250 entries, depth 3.
 
 **`append_file(path, content)`** — appends to the end of an existing file; never
 overwrites. Same read-tracking rule as `edit_file` (must have read the file this
@@ -363,7 +390,9 @@ at parameter count would download the wrong model.
 
 - `pp8192` at 24 threads: **100.89 tok/s** · `tg128`: **20.15 tok/s**
 - Prefix cache hit: **1529/1533 tokens (99.7%)** on warm turn → 36× prefill speedup
-- System prompt + 5 tools + user message = **692 prompt tokens**
+- System prompt + tool schemas + user message was **692 prompt tokens at 5 tools**
+  (grows with each added tool; now 7 tools — see STATUS.md for the latest measured
+  value)
 - Overflow → **hard 400 error** (`exceed_context_size_error`) — no silent degradation
 - Harness config: `-c 32768 -t 24 -ngl 0 -np 1 --jinja --no-reasoning-preserve`
 
@@ -379,11 +408,11 @@ Each conversation is a row in `%LOCALAPPDATA%\PrivLLM\data\conversations.db`:
 
 ---
 
-## Harness — Local Coding Agent (v0.5.0-harness-v4)
+## Harness — Local Coding Agent (v0.5.0-harness-v7)
 
 A Claude Code-style agent loop on top of Qwen4-35B-A3B with native desktop
-UI, CLI, session persistence, and compaction. All 5 tools are operational with
-full allowlist safety.
+UI, CLI, session persistence, elastic context, and compaction. All 7 tools are
+operational with full allowlist safety.
 
 ### UI (Code tab in the desktop app)
 
@@ -393,8 +422,8 @@ Fourth sidebar tab next to Chats / Models / Benchmarks:
 - **New Session** modal — model picker + working directory input
 - **Chat panel** — user messages, tool call rows (`⚙ name(args)` → `✓`/`✗`
   collapsible result preview), assistant responses
-- **Session header** — model, turns used, context usage (`X.XK / 16K ctx`),
-  Compact / Close / back buttons
+- **Session header** — model, turns used, context usage (`X.XK / server_ctx ctx`,
+  elastic), Compact / Close / back buttons
 - **Loading state** — "⏳ Running... (Xs elapsed)" during multi-turn loops
 - **Resume** — click a historical session → spawns llama-server (~30s) → full
   message history restored from DB
@@ -427,20 +456,21 @@ Slash commands:
 - `turns_used` — total LLM round-trips across session lifetime
 - `last_prompt_tokens` — cache_n + prompt_n from the most recent turn
 - `total_prompt_tokens` — cumulative prompt tokens processed
+- `server_ctx` — the running llama-server's `-c` value (probed from `/props` at
+  create/resume)
+- `context_limit` — elastic; starts at 8192, doubles on demand up to `server_ctx`
 
-### Compaction
+### Elastic context and compaction
 
-When `last_prompt_tokens > 14500`, `run_turn` refuses with:
+`context_limit` starts at 8192 tokens and grows 2× on demand (8192 → 16384 →
+32768) up to `server_ctx` — the running llama-server's `-c` (default 32768).
+When a turn would exceed the current `context_limit`, the session compacts
+first, so context never silently truncates.
 
-```json
-{"error": "Context window nearly full. Run /compact before continuing.",
- "context_tokens": 14789, "requires_compact": true}
-```
-
-Compaction (`POST /harness/sessions/{id}/compact`) sends the oldest messages
-to the model with a summarization prompt, replaces them with a compact summary,
-keeps the last 4 messages verbatim, resets `last_prompt_tokens` to 0. Persists
-the compacted state to the DB.
+`POST /harness/sessions/{id}/compact` sends the oldest messages to the model
+with a summarization prompt, replaces them with a compact summary, keeps the
+last 4 messages verbatim, resets `last_prompt_tokens` to 0. Persists the
+compacted state to the DB.
 
 ### Persistence
 
@@ -466,13 +496,20 @@ in-memory active sessions and DB historical ones.
 
 ### Design constraints (measured, not guessed)
 
-- **Frozen prefix**: 692 tokens (system prompt + 5 tool schemas) → ~6.6s cold, 0 warm
+- **Frozen prefix**: system prompt + 7 tool schemas — the prefix token count is
+  measured per session and logged with each response (`prompt_tokens`). Prior
+  measurement at 5 tools was 692 tokens; the count grows with each added tool.
 - **Conversation space**: ~31,500–32,000 tokens at `-c 32768`
 - **Warm turn**: 600 prefill @ 92.46 tok/s (6.5s) + 300 gen @ 18.55 tok/s (16.2s) ≈ 23s
 - **Tool-call turn**: ~10s (40–80 token generation)
-- **Compaction trigger**: turn ~12–14 or `last_prompt_tokens > 14500`
+- **Compaction trigger**: at the elastic `context_limit` ceiling (starts 8192,
+  ×2 → up to `server_ctx`)
+- **Auto-continue**: `finish_reason=length` triggers up to `MAX_AUTO_CONTINUATIONS=3`
+  continuations; truncated tool-call arguments are handled without execution
+- **Write deadline**: `WRITE_DEADLINE=20` — after 20 read-class calls with 0
+  writes, read tools are refused for the remainder of the turn
+- **max_tokens per call**: `min(server_ctx - 2048, MAX_RESPONSE_TOKENS)`
 - **Max turns per request**: 64 (`MAX_TURNS` guard)
-- **Context guard**: refuses turn at 14500 tokens; resets after compaction
 - **`-np 1`** required for deterministic cache hit (single slot)
 - **`--no-reasoning-preserve`** required (prevents thinking-token accumulation)
 - **`enable_thinking: false`** per request for interactive turns
@@ -491,14 +528,13 @@ User: "Use the bash tool to run git status" →
   Model remembers previous git status without re-running
 ```
 
-### Roadmap (post-v4)
+### Roadmap (post-v7)
 
 - **Streaming** — SSE endpoint on `/turn` so tokens appear as generated (~2s TTFT
   perceived instead of ~20s block). Task 38.
 - **Permission prompts** — modal for `bash` (mutating) and `write_file`.
   Currently allowlist auto-allows safe commands and refuses dangerous ones. Task 39.
 - **Diff view** — visual old→new diff for `edit_file` tool calls. Task 40.
-
 ---
 
 ## API
@@ -671,9 +707,12 @@ base Python (`pip install pytest` once) or accept that pytest isn't runnable
 from the harness on this machine.
 
 ### Context nearly full
-Turn refused with `requires_compact: true` at ~14500 tokens. Click **Compact**
-in the UI header or run `/compact` in the CLI. After compaction,
-`last_prompt_tokens` resets to 0 and the session continues.
+With elastic context, `context_limit` grows 2× on demand (8192 → 16384 → 32768,
+up to `server_ctx`). If a turn would still exceed the ceiling, compaction runs
+before the turn proceeds — you'll see a compact summary in the transcript.
+Manually compact via the **Compact** button in the UI header, or `/compact` in
+the CLI. After compaction, `last_prompt_tokens` resets to 0 and the session
+continues.
 
 ### Stop All before creating a harness session
 One model instance per model_id at a time. If a chat model is running on the
@@ -691,7 +730,61 @@ pytest tests/ -v
 ```
 
 Covers: GGUF parser, auditor (SSTI detection, cache), audit store, containment
-rule naming, job object creation and process cap.
+rule naming, job object creation and process cap. 12 tests.
+
+For handoff verification, see "Agent Workflow" below.
+
+---
+
+## Agent Workflow (ICM handoff)
+
+The repo uses an ICM-style structure so a memoryless agent can orient, work,
+and verify state from files alone.
+
+| File | Purpose |
+|---|---|
+| `AGENTS.md` | Routing map for a fresh agent |
+| `STATUS.md` | Canonical current state — edit after each task |
+| `ICM_AUDIT.md` | Point-in-time file classification (audit) |
+| `supervisor/CONTEXT.md` | Stage contract — Python backend |
+| `frontend/CONTEXT.md` | Stage contract — Tauri frontend |
+| `05_handoff/CONTEXT.md` | Handoff stage + bootstrap protocol |
+| `05_handoff/output/MANIFEST.json` | SHA-256 manifest of all tracked files |
+| `05_handoff/output/CONFORMANCE_TESTS.json` | 12 invariant tests |
+| `.agents/skills/icm-architect/SKILL.md` | ICM methodology |
+| `.githooks/` | Pre-commit guard: blocks stale manifest |
+
+### Per-clone setup (one-time)
+
+```powershell
+cd C:\Dev\privllm
+git config core.hooksPath .githooks
+```
+
+The pre-commit hook runs `verify_manifest.py` before every commit. If
+`05_handoff/output/MANIFEST.json` is stale, the commit is blocked with the exact
+fix command:
+
+```powershell
+cd supervisor
+.\.venv\Scripts\python.exe ..\05_handoff\build_manifest.py
+cd ..
+git add 05_handoff/output/MANIFEST.json
+git commit
+```
+
+### Fresh-window bootstrap
+
+1. Paste the bootstrap prompt from `05_handoff/CONTEXT.md` (with the current
+   HEAD SHA).
+2. Agent reads `AGENTS.md` → `05_handoff/output/HANDOFF.md`, runs
+   `verify_manifest.py`, writes `05_handoff/output/BOOTSTRAP_ANSWERS.json`
+   (12 answers).
+3. Owner runs `.\05_handoff\bootstrap-check.ps1` — exit `0` = pass,
+   `1` = fail, `2` = answers pending.
+
+If the gate fails, `missing:` lines name the gap → patch → rebuild manifest →
+new window.
 
 ---
 
