@@ -28,3 +28,4 @@ Rule: the handoff bundle is a regenerable view; workspace files are the source o
 ## Do not
 - Do not move source; `README.md`, `requirements.txt`, `package.json` stay in place
 - Do not edit stable references without owner approval (see `AGENTS.md`)
+<!-- hook test -->
