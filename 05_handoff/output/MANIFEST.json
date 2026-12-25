@@ -1,9 +1,8 @@
 {
-  "commit": "31a757d0f785f3b8976fd77f60edbb838f97861d",
+  "commit": "7aaebaa59b623d58f8ffba9dbfe5f5727b16fe2c",
   "generated_from_clean_tree": false,
   "dirty_files": [
-    "A  .githooks/pre-commit",
-    "A  .githooks/pre-commit.ps1"
+    "M  STATUS.md"
   ],
   "file_count": 249,
   "files": {
@@ -44,7 +43,7 @@
     "AGENTS.md": "2529aa33daf17e2f9f1108de98cf015f5159dc7e5f45b55550943f8d6d04af0f",
     "ICM_AUDIT.md": "440a71d5907aec2d271abbb89b1cbb28b5659adf01de58da732d92df58652069",
     "README.md": "4897cd782e9cb9e2a5bf32b8f18af1b3f8cedd350640a5b28793d68e7a33ebad",
-    "STATUS.md": "b47c5e7cd832d908d6ef836dd9a2310f69923deea993d132d3420e9d09485279",
+    "STATUS.md": "76a8452b983ea9f3f0dfc632f0efcbde9aed903dce954d6284560ff4f1d608ac",
     "_archive/ICM_AUDIT_v1.md": "f575029fdca39c25237db58f2c2e5a0548f2f42add9e1458bc162e0d6389c81e",
     "_archive/ICM_AUDIT_v2.md": "62ab55b12ff7cb7e2fdf7d755cd5ad5efef88f6d65c07e8e09e722c827187bdc",
     "_archive/frontend-README.md": "8699dbf1b8c03f33624813aa04fd8055ef51a54f80a9d08b3fd9608832aa94ed",
