@@ -4,6 +4,16 @@ PrivLLM is a three-process local LLM system: a Tauri/React frontend, a Python Fa
 
 **Current state / next action:** see `STATUS.md` (authoritative, updated per task). `ICM_AUDIT.md` is a point-in-time audit.
 
+## First-time setup (per clone)
+git config core.hooksPath .githooks
+
+The pre-commit hook blocks commits when `05_handoff/output/MANIFEST.json` is stale.
+Fix: `cd supervisor; .\.venv\Scripts\python.exe ..\05_handoff\build_manifest.py`
+then `git add 05_handoff/output/MANIFEST.json && git commit`.
+
+After a fresh window answers `05_handoff/output/CONFORMANCE_TESTS.json`, run
+`._handoffootstrap-check.ps1` — exit 0 = pass, 1 = fail, 2 = answers missing.
+
 ## Navigation
 
 | Document | Purpose |

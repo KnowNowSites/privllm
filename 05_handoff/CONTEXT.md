@@ -27,6 +27,11 @@ From repo root:
 
 If either fails: patch the workspace, rebuild manifest, re-run in a NEW window.
 
+## Owner-side verification
+
+After the fresh window writes `output/BOOTSTRAP_ANSWERS.json`, the owner runs:
+._handoffootstrap-check.ps1
+Exit 0 = PASS (answers removed), 1 = manifest drift or gate fail, 2 = answers not written yet.
 ## Bootstrap protocol (new window)
 
 Paste this into the fresh window:

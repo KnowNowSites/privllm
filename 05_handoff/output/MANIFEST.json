@@ -1,10 +1,12 @@
 {
-  "commit": "7aaebaa59b623d58f8ffba9dbfe5f5727b16fe2c",
+  "commit": "04ad54cd655c74b6b48d4a707042eb719bfeb1e6",
   "generated_from_clean_tree": false,
   "dirty_files": [
-    "M  STATUS.md"
+    "M  05_handoff/CONTEXT.md",
+    "A  05_handoff/bootstrap-check.ps1",
+    "M  AGENTS.md"
   ],
-  "file_count": 249,
+  "file_count": 250,
   "files": {
     ".agents/skills/icm-architect/LICENSE": "05fbdc4c9179fad8afb1e2c8d839bb55176ed153ff00d72488d23bdbbb32a789",
     ".agents/skills/icm-architect/README.md": "6dcbfd00654689ba8735ab8f8f4ff34c23726743d0a2c364e8864dbd74d37c74",
@@ -34,13 +36,14 @@
     ".githooks/pre-commit": "afce5d469b5e550368d2cb704d05f05cb06c56f60a5db9ac7a5291d61621576c",
     ".githooks/pre-commit.ps1": "96f32816dfa9d4179ed7198d1f0449108ea9bea945911821b25b6802a45a9d6b",
     ".gitignore": "ecefdf9795ad78e974b771113e3388390b1834a33f57d776e4fe680de944ca86",
-    "05_handoff/CONTEXT.md": "870a9a763f952a937ea61d6d29ad22ce9a73b71d366b0b1f331e199a95b4b050",
+    "05_handoff/CONTEXT.md": "dc5ea0a0ef9b708571e9725bae521970fcfb1978aaa737d08e990853434f3f64",
+    "05_handoff/bootstrap-check.ps1": "d881fba1a8d603a2554ef55a3e3c8f10bd2898a14847fd6fbff5d5af4fe248ea",
     "05_handoff/build_manifest.py": "f091e46bc08dd7fe631682145fa42c997a2b7a7a390c926594ee07f9f7e0d351",
     "05_handoff/gate.py": "db3a58f2fade043e7cb78a6d3b49a8452e714ccc6b4915e3b355f7ec7a1d7685",
     "05_handoff/output/CONFORMANCE_TESTS.json": "d3e04f1fd56a37f64fb72ca423cd49782819cd88a7428c08de9fed70c468d4e9",
     "05_handoff/output/HANDOFF.md": "2338e2efba3485a0fd0680d29453f8c161f8d27909d869fea7cedf577e87a821",
     "05_handoff/verify_manifest.py": "d0ce91080d2fba0ef3753246500fa4a96b916ecff9e34be4e1187ea20b289d36",
-    "AGENTS.md": "2529aa33daf17e2f9f1108de98cf015f5159dc7e5f45b55550943f8d6d04af0f",
+    "AGENTS.md": "225231c21ab936b1ce852c10eada80e6f826f8a8148e45c83197ae85aeff881e",
     "ICM_AUDIT.md": "440a71d5907aec2d271abbb89b1cbb28b5659adf01de58da732d92df58652069",
     "README.md": "4897cd782e9cb9e2a5bf32b8f18af1b3f8cedd350640a5b28793d68e7a33ebad",
     "STATUS.md": "76a8452b983ea9f3f0dfc632f0efcbde9aed903dce954d6284560ff4f1d608ac",
